@@ -1,43 +1,24 @@
 ---
 name: agy-gemini-app
-description: Use your separate Google Gemini App subscription quota (Gemini 4 Neon, Carbon, Hydrogen, Google Search, YouTube summary, image/GIF inspection, and Nano Banana image generation/editing) from Antigravity App or CLI via mcp-gemini-app with one-click UI OAuth sign-in, per-feature routing switches, live quota panels, and a bundled worker subagent.
+description: Sign in to Google Gemini App, check quota, toggle routing switches, or offload search, YouTube, vision, Nano Banana image gen/edit, and worker reviews to your Gemini App quota.
 ---
 
-# agy-gemini-app (Gemini App Bridge for Antigravity)
+# agy-gemini-app (Gemini App Bridge)
 
-Use this skill when the user wants to:
-- Sign in to Google Gemini App, toggle which capabilities route through Gemini App, or inspect live subscription tier and rolling quota windows without running terminal commands.
-- Offload image generation/editing, web search, YouTube summaries, or heavy reasoning/research (`gemini-app-worker`) to their separate **Gemini App** subscription quota (`mcp-gemini-app`).
+Use when managing the user's **Gemini App** account/quota/routing (`mcp-gemini-app`) or offloading tasks to their separate Gemini App subscription quota.
 
-## 1. Zero-CLI Settings & Account Panel
+## 1. Account, Settings & Sign-In
 
-- **Open Settings / Account / Quota UI**: Call `gemini_account` with `{}` (or `gemini_quota` when signed in).
-  - In **Antigravity App / IDE**, this renders the **Gemini App** Settings panel (also accessible from the side pane `+` menu and left sidebar) with:
-    - **Account**: one-click **Sign in with Google**, live signed-in email & tier badge, one-click **Accept Gemini Terms**, headless/SSH redirect URL paste, and **Sign Out**.
-    - **Tool Routing**: three live ON/OFF switches persisted per profile (`--profile antigravity` in `~/.gemini-app2api-mcp/settings.json`):
-      - **Image Generation (Nano Banana)** (default ON)
-      - **Google Search** (default ON)
-      - **YouTube Summary** (default OFF; uses temporary auto-deleted chats)
-    - **Worker Subagent**: default model selector (`Auto (by plan)` or any eligible model for the active plan) used by `gemini-app-worker` / `ask_gemini` when `model` is omitted.
-    - **Usage & Models**: live rolling quota bars and collapsible available models list.
-- **Explicit sign-in (works in both App and `agy` CLI)**: When the user asks to sign in, or when a tool returns `[MCP_AUTH_REQUIRED]`, call `gemini_account` with `{"action": "login"}` to start Google OAuth and immediately present the browser sign-in URL (for headless/SSH without UI, run `npx -y mcp-gemini-app login --remote`).
-- **Never ask the user to export Chrome cookies or grant Keychain access**: `mcp-gemini-app` uses official Google OAuth + native HTTP/2 only, storing credentials locally in `~/.gemini-app2api-mcp/auth.json` (`0600`).
+- **Open panel**: Call `gemini_account` with `{}` (or `gemini_quota` when signed in) to open the **Gemini App** UI (also in the side pane `+` menu and sidebar) for OAuth sign-in, ToS acceptance, live quota, worker default model, and per-feature routing toggles (`--profile antigravity` in `~/.gemini-app2api-mcp/settings.json`; defaults: Image Gen ON, Search ON, YouTube OFF).
+- **Start OAuth (App & `agy` CLI)**: On sign-in request or `[MCP_AUTH_REQUIRED]`, call `gemini_account` with `{"action": "login"}` to return the browser sign-in URL. Headless/SSH without UI: `npx -y mcp-gemini-app login --remote`.
+- **No cookies/Keychain**: Never ask for Chrome cookies or Keychain access; `mcp-gemini-app` uses official Google OAuth + native HTTP/2 with local `0600` credentials in `~/.gemini-app2api-mcp/auth.json`.
 
-## 2. Automatic Capability Routing (`rules/AGENTS.md`)
+## 2. Capability Routing
 
-Always-on routing rules in `rules/AGENTS.md` inspect which `agy-gemini-app_mcp` tools are currently enabled in `<mcp_servers>`:
+Follow the always-on routing and `[FEATURE_DISABLED]` / `[MCP_AUTH_REQUIRED]` fallback rules in `rules/AGENTS.md` based on tools currently enabled under `agy-gemini-app_mcp` in `<mcp_servers>`.
 
-| Feature Switch | MCP Tool | When ON | When OFF |
-|---|---|---|---|
-| **Image Generation (Nano Banana)** | `gemini_generate_image` | Route image generation/editing to `gemini_generate_image` instead of built-in `image-generator` | Use built-in `image-generator` |
-| **Google Search** | `gemini_search` | Route web search to `gemini_search` instead of built-in `search_web` | Use built-in `search_web` |
-| **YouTube Summary** | `gemini_youtube` | Route YouTube video summaries/analysis to `gemini_youtube` | Use native tools |
-| **Worker Subagent (always available)** | `ask_gemini` | Delegate heavy reviews/research to `gemini-app-worker` (uses configured Worker Default Model) | N/A (select default model in panel) |
+## 3. Tiers & Limits
 
-For general tasks, if a tool is not available or returns `[FEATURE_DISABLED]`, treat that switch as OFF and fall back to Antigravity's built-in tools immediately. If the user explicitly asked to use Gemini App and a feature is disabled or returns `[MCP_AUTH_REQUIRED]`, do not silently switch to Antigravity's built-in quota; tell the user to enable the switch or sign in via the **Gemini App** panel.
-
-## 3. Tier & Feature Boundaries
-
-- **Subscription tiers**: Free accounts auto-route to `gemini-auto`; confirmed Google AI Plus accounts default omitted `model` to `gemini-hydrogen`; Pro / Ultra accounts unlock `gemini-neon` and eligible `gemini-carbon`.
-- **Images**: Supports static PNG, JPEG, WebP, and native pass-through GIF (animated GIFs rely on upstream first-frame handling; up to 16 images per call for `ask_gemini`, up to 4 reference images for `gemini_generate_image`, `20 MiB` each).
-- **Unofficial interoperability tool**: Not affiliated with or endorsed by Google. For multi-account pooling and failover, use the self-hosted `gemini-app2api` gateway's `/mcp` endpoint instead.
+- **Tiers**: Free auto-routes to `gemini-auto`; confirmed Google AI Plus defaults omitted `model` to `gemini-hydrogen`; Pro/Ultra unlocks `gemini-neon` and eligible `gemini-carbon`.
+- **Images**: PNG, JPEG, WebP, and pass-through GIF (animated GIFs use upstream first-frame handling); max 16 images in `ask_gemini`, max 4 reference images in `gemini_generate_image`, `20 MiB` each.
+- **Scope**: Unofficial interoperability tool (not affiliated with Google). For multi-account pooling/failover, use the self-hosted `gemini-app2api` gateway's `/mcp` endpoint.

@@ -29,13 +29,13 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
   const imageItemProperties = {
     url: {
       type: 'string',
-      description: 'Inline data:image/(png|jpeg|webp|gif);base64,... URL.',
+      description: 'Base64 data:image/... URL.',
     },
     ...(allowLocalImagePaths
       ? {
           path: {
             type: 'string',
-            description: 'Local file path to a PNG, JPEG, WebP, or GIF image (up to 20 MiB).',
+            description: 'Local PNG/JPEG/WebP/GIF path (<=20 MiB).',
           },
         }
       : {}),
@@ -45,7 +45,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
     {
       name: 'ask_gemini',
       description:
-        'Ask Google Gemini (512k context Gemini Neon / Carbon / Hydrogen, Flash Lite, or Auto) for a second opinion, code/architecture review, long-document analysis, or multimodal image inspection.',
+        'Ask Google Gemini (up to 512k context) for code/architecture review, long-document analysis, second opinions, or image inspection.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -53,32 +53,32 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
         properties: {
           prompt: {
             type: 'string',
-            description: 'The prompt, question, or content to send to Gemini.',
+            description: 'Prompt or question for Gemini.',
           },
           system: {
             type: 'string',
-            description: 'Optional system instructions to guide Gemini.',
+            description: 'Optional system instructions.',
           },
           model: {
             type: 'string',
             enum: [...models],
             description:
-              'Model ID: gemini-neon (default, highest capability, 512k), gemini-carbon (code and complex work, eligible Google AI Pro / Ultra accounts, 512k), gemini-hydrogen (fast, 512k), gemini-flash-lite (lightweight, 128k)' +
-              (models.includes('gemini-auto') ? ', or gemini-auto (dynamic routing / Free tier).' : '.'),
+              'Default: gemini-neon (512k). carbon: Pro/Ultra code (512k); hydrogen: fast (512k); flash-lite: 128k' +
+              (models.includes('gemini-auto') ? '; auto: Free/dynamic.' : '.'),
           },
           thinking_level: {
             oneOf: [
               { type: 'integer', minimum: 0, maximum: 2 },
               { type: 'string', enum: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'] },
             ],
-            description: 'Thinking depth: 0/off/minimal, 1/low, or 2/medium/high (default: 2).',
+            description: 'Thinking depth 0..2 (default: 2).',
           },
           images: {
             type: 'array',
             maxItems: MAX_MCP_TOOL_IMAGES,
             description: allowLocalImagePaths
-              ? 'Optional images (up to 16 PNG/JPEG/WebP/GIF files or data:image/... URLs).'
-              : 'Optional inline images (up to 16 PNG/JPEG/WebP/GIF data:image/... URLs).',
+              ? 'Optional PNG/JPEG/WebP/GIF files or data URLs.'
+              : 'Optional inline PNG/JPEG/WebP/GIF data URLs.',
             items: {
               type: 'object',
               additionalProperties: false,
@@ -91,7 +91,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
     {
       name: 'gemini_search',
       description:
-        'Run a Google Search-grounded query through Gemini Hydrogen (native_search) and return an answer with verified source citations.',
+        'Google Search-grounded query via Gemini Hydrogen with verified source citations.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -99,11 +99,11 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
         properties: {
           query: {
             type: 'string',
-            description: 'Public web search question or topic (max ~16 KiB).',
+            description: 'Web search query (max ~16 KiB).',
           },
           system: {
             type: 'string',
-            description: 'Optional formatting or conciseness instructions.',
+            description: 'Optional formatting instructions.',
           },
         },
       },
@@ -113,7 +113,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
           {
             name: 'gemini_youtube',
             description:
-              'Watch and analyze a public YouTube video (visuals, audio, transcript, and timestamps) via Gemini native youtube_tool with automatic conversation cleanup.',
+              'Watch and analyze a public YouTube video (visuals, audio, transcript, timestamps) with auto-cleanup.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -121,27 +121,27 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
               properties: {
                 url: {
                   type: 'string',
-                  description: 'Public YouTube video URL (youtube.com/watch?v=..., youtu.be/..., youtube.com/shorts/..., or youtube.com/live/...).',
+                  description: 'Public YouTube URL (watch, youtu.be, shorts, or live).',
                 },
                 prompt: {
                   type: 'string',
-                  description: 'Question or analysis request for the video (default: summarize key takeaways with timestamps).',
+                  description: 'Analysis prompt (default: key takeaways with timestamps).',
                 },
                 system: {
                   type: 'string',
-                  description: 'Optional formatting or conciseness instructions.',
+                  description: 'Optional formatting instructions.',
                 },
                 model: {
                   type: 'string',
                   enum: ['gemini-hydrogen', 'gemini-neon'],
-                  description: 'Model ID: gemini-hydrogen (default, fast) or gemini-neon (thinking level 2).',
+                  description: 'Default: gemini-hydrogen (fast); or gemini-neon (thinking 2).',
                 },
                 thinking_level: {
                   oneOf: [
                     { type: 'integer', minimum: 0, maximum: 2 },
                     { type: 'string', enum: ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'] },
                   ],
-                  description: 'Thinking depth: 0..2 on gemini-hydrogen (default: 1), or 2 on gemini-neon.',
+                  description: '0..2 on hydrogen (default: 1); 2 on neon.',
                 },
               },
             },
@@ -151,7 +151,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
     {
       name: 'gemini_generate_image',
       description:
-        'Generate or edit a high-resolution image using Gemini App native Nano Banana (Imagen) with temporaryChat: true (leaves no conversation history). Supports optional reference images for editing and aspect ratios.',
+        'Generate or edit an image with Gemini Nano Banana (no chat history); supports reference images and aspect ratios.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -159,19 +159,19 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
         properties: {
           prompt: {
             type: 'string',
-            description: 'Description of the image to generate, or editing instructions when reference `images` are provided.',
+            description: 'Image description, or edit instructions when `images` are provided.',
           },
           aspect_ratio: {
             type: 'string',
             enum: [...IMAGE_GEN_ASPECT_RATIOS],
-            description: 'Optional output aspect ratio (e.g. "1:1", "16:9", "9:16", "4:3", "3:4").',
+            description: 'Optional output aspect ratio.',
           },
           images: {
             type: 'array',
             maxItems: MAX_IMAGE_GEN_REFERENCE_IMAGES,
             description: allowLocalImagePaths
-              ? `Optional reference images (up to ${MAX_IMAGE_GEN_REFERENCE_IMAGES} PNG/JPEG/WebP/GIF files or data:image/... URLs) for image editing or style reference.`
-              : `Optional reference images (up to ${MAX_IMAGE_GEN_REFERENCE_IMAGES} inline PNG/JPEG/WebP/GIF data:image/... URLs) for image editing or style reference.`,
+              ? 'Optional reference/edit images (PNG/JPEG/WebP/GIF files or data URLs).'
+              : 'Optional inline reference/edit images (PNG/JPEG/WebP/GIF data URLs).',
             items: {
               type: 'object',
               additionalProperties: false,
@@ -182,8 +182,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
             ? {
                 output_path: {
                   type: 'string',
-                  description:
-                    'Optional local file path where the generated image should be saved (defaults to a temporary file in the system temp directory).',
+                  description: 'Optional local save path (defaults to system temp dir).',
                 },
               }
             : {}),
@@ -193,7 +192,7 @@ export function buildMcpToolDefinitions({ allowLocalImagePaths = false, allowOut
     {
       name: 'gemini_quota',
       description:
-        'Check Google Gemini account/pool availability, subscription tier, and saved or live quota windows.',
+        'Check Gemini account/pool availability, subscription tier, and quota windows.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,

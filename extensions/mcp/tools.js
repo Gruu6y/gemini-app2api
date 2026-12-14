@@ -81,7 +81,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
     Object.freeze({
       name: 'gemini_account',
       description:
-        'Open the interactive Gemini App account & quota panel, check sign-in status/quota, or start/cancel Google OAuth sign-in without CLI commands.',
+        'Open the Gemini App account/quota panel, check status/quota, or start/cancel Google OAuth sign-in.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -90,15 +90,15 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
             type: 'string',
             enum: ['status', 'refresh_quota', 'login', 'cancel_login'],
             description:
-              'Optional action (default: status). Use "login" to start Google OAuth and get a browser sign-in URL, "refresh_quota" to fetch live quota windows, or "cancel_login" to cancel a pending sign-in.',
+              'Default: status. login starts OAuth; refresh_quota fetches live quota; cancel_login cancels pending login.',
           },
           flow_id: {
             type: 'string',
-            description: 'Optional sign-in flow ID returned by action="login".',
+            description: 'Flow ID from action="login".',
           },
           refresh_quota: {
             type: 'boolean',
-            description: 'When action is omitted or "status", also fetch live Google quota windows if signed in.',
+            description: 'Also fetch live quota when action is omitted/"status".',
           },
         },
       },
@@ -106,7 +106,7 @@ function buildStandaloneToolDefinitions({ includeYoutube = false } = {}) {
     }),
     Object.freeze({
       name: 'gemini_account_ui_action',
-      description: 'Interactive MCP App UI actions (poll, login with explicit terms opt-in, headless callback completion, cancel, logout, terms acceptance, feature toggles, worker default model). App UI only.',
+      description: 'MCP App UI-only account/settings actions.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
