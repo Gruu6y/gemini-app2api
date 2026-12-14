@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { deflateSync } from 'node:zlib';
 import { startLoopbackLogin as realStartLoopbackLogin, refreshNativeCredential as realRefreshNativeCredential } from '../native-wire/oauth-loopback.mjs';
 import { lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
+import { renderAccountAppHtml } from '../extensions/mcp/account-app.js';
 import { createMcpAuthManager, writeStoredCredential } from '../extensions/mcp/auth.js';
 import { createMcpFeatureSettingsStore } from '../extensions/mcp/settings.js';
 import { createMcpToolHandlers, MCP_TOOL_DEFINITIONS } from '../extensions/mcp/tools.js';
@@ -1984,4 +1986,601 @@ test('Review regressions: quota preservation, verified tier sync, logout/login C
   assert.match(html, /activePendingFlowHasUrl/);
   assert.doesNotMatch(html, /ALL_MODEL_OPTIONS/);
   assert.doesNotMatch(html, /tierAutoDefaultModel/);
+});
+
+function mountAccountAppForTest({ clipboard, execCommand, openLinkHandler, toolCallHandler } = {}) {
+  const html = renderAccountAppHtml();
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'Expected inline <script> in account-app.js HTML');
+
+  let nowMs = 0;
+  let nextTimerId = 1;
+  const timers = new Map();
+  const fakeSetTimeout = (fn, delay = 0) => {
+    const id = nextTimerId++;
+    timers.set(id, { id, fn, at: nowMs + Math.max(0, Number(delay) || 0) });
+    return id;
+  };
+  const fakeClearTimeout = (id) => {
+    timers.delete(id);
+  };
+  const advanceTimers = async (ms) => {
+    const target = nowMs + ms;
+    while (true) {
+      let next = null;
+      for (const t of timers.values()) {
+        if (t.at <= target && (!next || t.at < next.at || (t.at === next.at && t.id < next.id))) {
+          next = t;
+        }
+      }
+      if (!next) break;
+      timers.delete(next.id);
+      nowMs = next.at;
+      next.fn();
+      await new Promise((r) => setImmediate(r));
+    }
+    nowMs = target;
+  };
+
+  class StubTextNode {
+    constructor(text) {
+      this.nodeType = 3;
+      this.data = String(text);
+      this.parentNode = null;
+    }
+    get textContent() {
+      return this.data;
+    }
+    set textContent(v) {
+      this.data = String(v);
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+  }
+
+  let docRef = null;
+  class StubElement {
+    constructor(tagName) {
+      this.nodeType = 1;
+      this.tagName = String(tagName).toUpperCase();
+      this.parentNode = null;
+      this.childNodes = [];
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this._style = { setProperty(k, v) { this[k] = v; } };
+      this.className = '';
+      this.value = '';
+      this.disabled = false;
+      this.checked = false;
+      this.readOnly = false;
+      this.tabIndex = 0;
+      this.spellcheck = true;
+      this.scrollHeight = 320;
+      this.focusCalls = 0;
+      this.selectCalls = 0;
+      this.selectionRange = null;
+    }
+    get style() {
+      return this._style;
+    }
+    set style(val) {
+      if (typeof val === 'string') this._style.cssText = val;
+    }
+    get children() {
+      return this.childNodes.filter((c) => c.nodeType === 1);
+    }
+    get isConnected() {
+      let cur = this;
+      while (cur) {
+        if (cur === docRef?.documentElement || cur === docRef?.body) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    get textContent() {
+      return this.childNodes.map((c) => c.textContent).join('');
+    }
+    set textContent(val) {
+      for (const child of this.childNodes) child.parentNode = null;
+      this.childNodes = [];
+      const str = String(val ?? '');
+      if (str) this.appendChild(new StubTextNode(str));
+    }
+    setAttribute(name, val) {
+      const key = String(name).toLowerCase();
+      const str = String(val);
+      this.attributes.set(key, str);
+      if (key === 'class') this.className = str;
+      if (key === 'readonly') this.readOnly = true;
+      if (key === 'value') this.value = str;
+    }
+    getAttribute(name) {
+      const key = String(name).toLowerCase();
+      return this.attributes.has(key) ? this.attributes.get(key) : null;
+    }
+    hasAttribute(name) {
+      return this.attributes.has(String(name).toLowerCase());
+    }
+    removeAttribute(name) {
+      const key = String(name).toLowerCase();
+      this.attributes.delete(key);
+      if (key === 'readonly') this.readOnly = false;
+    }
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore(newNode, refNode) {
+      if (!refNode) return this.appendChild(newNode);
+      if (newNode.parentNode) newNode.parentNode.removeChild(newNode);
+      const idx = this.childNodes.indexOf(refNode);
+      if (idx === -1) return this.appendChild(newNode);
+      newNode.parentNode = this;
+      this.childNodes.splice(idx, 0, newNode);
+      return newNode;
+    }
+    removeChild(child) {
+      const idx = this.childNodes.indexOf(child);
+      if (idx !== -1) {
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+    replaceWith(node) {
+      if (!this.parentNode) return;
+      this.parentNode.insertBefore(node, this);
+      this.remove();
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    async dispatch(type, event = {}) {
+      const ev = { target: this, preventDefault() {}, ...event };
+      for (const fn of this.listeners.get(type) || []) {
+        await fn(ev);
+      }
+    }
+    async click() {
+      if (this.disabled) return;
+      await this.dispatch('click');
+    }
+    focus() {
+      this.focusCalls += 1;
+      if (docRef) docRef.activeElement = this;
+    }
+    select() {
+      this.selectCalls += 1;
+    }
+    setSelectionRange(start, end) {
+      this.selectionRange = [start, end];
+    }
+    getBoundingClientRect() {
+      return { width: 480, height: 320 };
+    }
+    matches(selector) {
+      const roleMatch = selector.match(/^\[data-role="([^"]+)"\]$/);
+      if (roleMatch) return this.getAttribute('data-role') === roleMatch[1];
+      return this.tagName === selector.toUpperCase();
+    }
+    querySelectorAll(selector) {
+      const out = [];
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (child.matches(selector)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || null;
+    }
+  }
+
+  const documentElement = new StubElement('html');
+  const body = new StubElement('body');
+  const rootEl = new StubElement('div');
+  rootEl.setAttribute('id', 'root');
+  rootEl.className = 'wrap';
+  documentElement.appendChild(body);
+  body.appendChild(rootEl);
+
+  const documentObj = {
+    documentElement,
+    body,
+    activeElement: null,
+    getElementById: (id) => (id === 'root' ? rootEl : null),
+    createElement: (tag) => new StubElement(tag),
+    createTextNode: (text) => new StubTextNode(text),
+    ...(execCommand !== undefined ? { execCommand } : {}),
+  };
+  docRef = documentObj;
+
+  const windowListeners = new Map();
+  const outboundMessages = [];
+  const parentWin = {
+    postMessage(msg, targetOrigin) {
+      outboundMessages.push({ msg, targetOrigin });
+      if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/initialize' && Object.prototype.hasOwnProperty.call(msg, 'id')) {
+        queueMicrotask(() => {
+          dispatchHostMessage({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { hostContext: { theme: 'light' } },
+          });
+        });
+      } else if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/open-link' && Object.prototype.hasOwnProperty.call(msg, 'id')) {
+        queueMicrotask(() => {
+          const response = openLinkHandler
+            ? openLinkHandler(msg.params)
+            : { result: {} };
+          dispatchHostMessage({ jsonrpc: '2.0', id: msg.id, ...response });
+        });
+      } else if (msg && msg.jsonrpc === '2.0' && msg.method === 'tools/call' && Object.prototype.hasOwnProperty.call(msg, 'id') && toolCallHandler) {
+        queueMicrotask(() => {
+          const response = toolCallHandler(msg.params);
+          if (response) dispatchHostMessage({ jsonrpc: '2.0', id: msg.id, ...response });
+        });
+      }
+    },
+  };
+
+  const windowObj = {
+    parent: parentWin,
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+  };
+
+  const dispatchHostMessage = (data, origin = 'https://host.example') => {
+    for (const fn of windowListeners.get('message') || []) {
+      fn({ source: parentWin, origin, data });
+    }
+  };
+
+  const sandbox = {
+    window: windowObj,
+    document: documentObj,
+    navigator: clipboard !== undefined ? { clipboard } : {},
+    crypto: globalThis.crypto,
+    URL,
+    Uint32Array,
+    Map,
+    Set,
+    Promise,
+    Error,
+    DOMException,
+    Object,
+    Array,
+    String,
+    Boolean,
+    Number,
+    Math,
+    JSON,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+  };
+  vm.runInContext(scriptMatch[1], vm.createContext(sandbox), { timeout: 2000 });
+
+  const flush = async () => {
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+  };
+
+  const pushToolResult = async (structuredContent) => {
+    dispatchHostMessage({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent },
+    });
+    await flush();
+  };
+
+  const teardown = () => {
+    dispatchHostMessage({ jsonrpc: '2.0', id: 'teardown-1', method: 'ui/resource-teardown', params: {} });
+  };
+
+  return {
+    root: rootEl,
+    document: documentObj,
+    outboundMessages,
+    timers,
+    advanceTimers,
+    flush,
+    pushToolResult,
+    teardown,
+  };
+}
+
+test('MCP App Copy Link falls back to readonly textarea execCommand when navigator.clipboard.writeText fails', async (t) => {
+  const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=copy-fallback-1';
+  const writeTextAttempts = [];
+  const execCopyObservations = [];
+
+  const app = mountAccountAppForTest({
+    clipboard: {
+      async writeText(text) {
+        writeTextAttempts.push(text);
+        throw new DOMException('Clipboard API blocked by Permissions-Policy', 'NotAllowedError');
+      },
+    },
+    execCommand(cmd) {
+      const textareas = app.document.body.querySelectorAll('textarea');
+      assert.equal(cmd, 'copy');
+      assert.equal(textareas.length, 1, 'Expected temporary textarea attached to document.body during execCommand');
+      const ta = textareas[0];
+      execCopyObservations.push({
+        value: ta.value,
+        readOnly: ta.readOnly,
+        hasReadonlyAttr: ta.hasAttribute('readonly'),
+        focusCalls: ta.focusCalls,
+        selectCalls: ta.selectCalls,
+        selectionRange: ta.selectionRange,
+      });
+      return true;
+    },
+  });
+  t.after(() => app.teardown());
+
+  await app.flush();
+  await app.pushToolResult({
+    signedIn: false,
+    stateSeq: 1,
+    pendingLogin: { flowId: 'flow-copy-1', state: 'pending', authorizationUrl: authUrl },
+  });
+
+  const copyBtn = app.root.querySelector('[data-role="copy-link"]');
+  assert.ok(copyBtn, 'Expected Copy Link button');
+  assert.equal(copyBtn.textContent, 'Copy Link');
+
+  await copyBtn.click();
+  await app.flush();
+
+  assert.deepEqual(writeTextAttempts, [authUrl]);
+  assert.equal(execCopyObservations.length, 1);
+  assert.deepEqual(execCopyObservations[0], {
+    value: authUrl,
+    readOnly: true,
+    hasReadonlyAttr: true,
+    focusCalls: 1,
+    selectCalls: 1,
+    selectionRange: [0, authUrl.length],
+  });
+  assert.equal(app.document.body.querySelectorAll('textarea').length, 0, 'Temporary textarea must be removed after copy');
+
+  const banner = app.root.querySelector('[data-role="banner"]');
+  assert.ok(banner);
+  assert.equal(banner.className, 'banner ok');
+  assert.equal(banner.textContent, 'Sign-in URL copied to clipboard.');
+  assert.equal(app.root.querySelector('[data-role="manual-copy-url"]'), null, 'Manual copy input should stay hidden when execCommand succeeds');
+  assert.equal(copyBtn.textContent, 'Copied');
+
+  await app.advanceTimers(1800);
+  assert.equal(copyBtn.textContent, 'Copy Link', 'Copy Link label must revert after ~1.8s while connected');
+
+  // Primary path: navigator.clipboard.writeText succeeds without invoking execCommand or creating textareas
+  const directWrites = [];
+  let directExecCalls = 0;
+  const directApp = mountAccountAppForTest({
+    clipboard: {
+      async writeText(text) {
+        directWrites.push(text);
+      },
+    },
+    execCommand() {
+      directExecCalls += 1;
+      return true;
+    },
+  });
+  t.after(() => directApp.teardown());
+
+  await directApp.flush();
+  await directApp.pushToolResult({
+    signedIn: false,
+    stateSeq: 1,
+    pendingLogin: { flowId: 'flow-direct-1', state: 'pending', authorizationUrl: authUrl },
+  });
+  const directBtn = directApp.root.querySelector('[data-role="copy-link"]');
+  await directBtn.click();
+  await directApp.flush();
+  assert.deepEqual(directWrites, [authUrl]);
+  assert.equal(directExecCalls, 0);
+  assert.equal(directApp.document.body.querySelectorAll('textarea').length, 0);
+  assert.equal(directApp.root.querySelector('[data-role="banner"]')?.className, 'banner ok');
+  assert.equal(directApp.root.querySelector('[data-role="banner"]')?.textContent, 'Sign-in URL copied to clipboard.');
+  assert.equal(directApp.root.querySelector('[data-role="manual-copy-url"]'), null);
+  assert.equal(directBtn.textContent, 'Copied');
+  await directApp.advanceTimers(1800);
+  assert.equal(directBtn.textContent, 'Copy Link');
+
+  // Also works when navigator.clipboard is completely absent (opaque-origin iframe)
+  let opaqueCopied = null;
+  const opaqueApp = mountAccountAppForTest({
+    clipboard: undefined,
+    execCommand(cmd) {
+      assert.equal(cmd, 'copy');
+      const ta = opaqueApp.document.body.querySelector('textarea');
+      opaqueCopied = ta?.value ?? null;
+      return true;
+    },
+  });
+  t.after(() => opaqueApp.teardown());
+
+  await opaqueApp.flush();
+  await opaqueApp.pushToolResult({
+    signedIn: false,
+    stateSeq: 1,
+    pendingLogin: { flowId: 'flow-opaque-1', state: 'pending', authorizationUrl: authUrl },
+  });
+  await opaqueApp.root.querySelector('[data-role="copy-link"]').click();
+  await opaqueApp.flush();
+  assert.equal(opaqueCopied, authUrl);
+  assert.equal(opaqueApp.document.body.querySelectorAll('textarea').length, 0);
+  assert.equal(opaqueApp.root.querySelector('[data-role="banner"]')?.textContent, 'Sign-in URL copied to clipboard.');
+});
+
+test('MCP App Copy Link renders selectable readonly URL when all clipboard APIs fail, survives polls, and clears on flow changes', async (t) => {
+  const authUrl1 = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=manual-1';
+  const authUrl2 = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=manual-2';
+  let execMode = 'false';
+  let pollRpcCount = 0;
+  let nextPollStateSeq = 2;
+
+  const app = mountAccountAppForTest({
+    clipboard: {
+      async writeText() {
+        throw new DOMException('Blocked by sandbox', 'NotAllowedError');
+      },
+    },
+    execCommand() {
+      if (execMode === 'throw') throw new Error('execCommand blocked');
+      return false;
+    },
+    openLinkHandler: () => ({ result: { isError: true } }),
+    toolCallHandler: (params) => {
+      if (params?.name === 'gemini_account_ui_action' && params?.arguments?.action === 'poll') {
+        pollRpcCount += 1;
+        return {
+          result: {
+            structuredContent: {
+              signedIn: false,
+              stateSeq: nextPollStateSeq++,
+              pendingLogin: { flowId: 'flow-manual-1', state: 'pending', authorizationUrl: authUrl1 },
+            },
+          },
+        };
+      }
+      return null;
+    },
+  });
+  t.after(() => app.teardown());
+
+  await app.flush();
+  await app.pushToolResult({
+    signedIn: false,
+    stateSeq: 1,
+    pendingLogin: { flowId: 'flow-manual-1', state: 'pending', authorizationUrl: authUrl1 },
+  });
+
+  assert.equal(app.root.querySelector('[data-role="manual-copy-url"]'), null);
+  const copyBtn = app.root.querySelector('[data-role="copy-link"]');
+  await copyBtn.click();
+  await app.flush();
+
+  assert.equal(app.document.body.querySelectorAll('textarea').length, 0, 'Temporary textarea must be removed on failure');
+  assert.equal(copyBtn.textContent, 'Copy Link');
+
+  const banner = app.root.querySelector('[data-role="banner"]');
+  assert.ok(banner);
+  assert.equal(banner.className, 'banner info');
+  assert.equal(banner.textContent, 'Clipboard access is blocked here. Select and copy the sign-in URL below.');
+  assert.equal(banner.textContent.includes(authUrl1), false, 'Banner should not dump raw URL when manual input is provided');
+
+  const manualInput = app.root.querySelector('[data-role="manual-copy-url"]');
+  assert.ok(manualInput, 'Expected dedicated readonly manual-copy-url input');
+  assert.equal(manualInput.tagName, 'INPUT');
+  assert.equal(manualInput.getAttribute('type'), 'text');
+  assert.equal(manualInput.hasAttribute('readonly'), true);
+  assert.equal(manualInput.readOnly, true);
+  assert.equal(manualInput.getAttribute('aria-label'), 'Google sign-in URL');
+  assert.equal(manualInput.value, authUrl1);
+  assert.ok(manualInput.selectCalls >= 1);
+  assert.deepEqual(manualInput.selectionRange, [0, authUrl1.length]);
+
+  // Focus and click both select the entire URL
+  manualInput.selectCalls = 0;
+  manualInput.selectionRange = null;
+  await manualInput.dispatch('focus');
+  assert.equal(manualInput.selectCalls, 1);
+  assert.deepEqual(manualInput.selectionRange, [0, authUrl1.length]);
+
+  manualInput.selectCalls = 0;
+  manualInput.selectionRange = null;
+  await manualInput.click();
+  assert.equal(manualInput.selectCalls, 1);
+  assert.deepEqual(manualInput.selectionRange, [0, authUrl1.length]);
+
+  // Repeated clicks on Copy Link do not duplicate the manual-copy input
+  await copyBtn.click();
+  await app.flush();
+  assert.equal(app.root.querySelectorAll('[data-role="manual-copy-url"]').length, 1);
+
+  // Real scheduled poll RPC (samePendingFlow -> updateBannerOnly) preserves the exact DOM input node and banner
+  await app.advanceTimers(1500);
+  await app.flush();
+  assert.equal(pollRpcCount, 1, 'Expected scheduled poll RPC to run after 1.5s');
+  const afterPollInput = app.root.querySelector('[data-role="manual-copy-url"]');
+  assert.equal(afterPollInput, manualInput, 'Polling update (samePendingFlow) must not wipe or recreate manual-copy input');
+  assert.equal(
+    app.root.querySelector('[data-role="banner"]')?.textContent,
+    'Clipboard access is blocked here. Select and copy the sign-in URL below.',
+  );
+
+  // Even a full re-render on the same flow (e.g. failed Open Google Sign-In) preserves manual-copy input
+  const openBtn = app.root.querySelectorAll('button').find((b) => b.textContent === 'Open Google Sign-In');
+  assert.ok(openBtn);
+  await openBtn.click();
+  await app.flush();
+  const afterOpenErrInput = app.root.querySelector('[data-role="manual-copy-url"]');
+  assert.ok(afterOpenErrInput);
+  assert.equal(afterOpenErrInput.value, authUrl1);
+
+  // Switching to a different pending flow clears the previous manual-copy input
+  await app.pushToolResult({
+    signedIn: false,
+    stateSeq: 10,
+    pendingLogin: { flowId: 'flow-manual-2', state: 'pending', authorizationUrl: authUrl2 },
+  });
+  assert.equal(app.root.querySelector('[data-role="manual-copy-url"]'), null);
+
+  // Also handles execCommand throwing an error, and clears when flow transitions to finalizing
+  execMode = 'throw';
+  await app.root.querySelector('[data-role="copy-link"]').click();
+  await app.flush();
+  assert.equal(app.document.body.querySelectorAll('textarea').length, 0);
+  assert.equal(app.root.querySelector('[data-role="manual-copy-url"]')?.value, authUrl2);
+
+  await app.pushToolResult({
+    signedIn: false,
+    stateSeq: 11,
+    pendingLogin: { flowId: 'flow-manual-2', state: 'finalizing', authorizationUrl: authUrl2 },
+  });
+  assert.equal(app.root.querySelector('[data-role="manual-copy-url"]'), null);
+
+  // Flow ending in signed-in state also clears manual-copy input
+  await app.pushToolResult({
+    signedIn: false,
+    stateSeq: 12,
+    pendingLogin: { flowId: 'flow-manual-3', state: 'pending', authorizationUrl: authUrl2 },
+  });
+  await app.root.querySelector('[data-role="copy-link"]').click();
+  await app.flush();
+  assert.equal(app.root.querySelector('[data-role="manual-copy-url"]')?.value, authUrl2);
+  await app.pushToolResult({
+    signedIn: true,
+    accountEmail: 'alice.test@example.com',
+    stateSeq: 13,
+    pendingLogin: null,
+  });
+  assert.equal(app.root.querySelector('[data-role="manual-copy-url"]'), null);
+
+  // Untrusted sign-in URL disables Copy Link and never renders manual-copy-url
+  await app.pushToolResult({
+    signedIn: false,
+    stateSeq: 14,
+    pendingLogin: { flowId: 'flow-untrusted', state: 'pending', authorizationUrl: 'https://evil.example/o/oauth2/auth' },
+  });
+  const untrustedCopyBtn = app.root.querySelector('[data-role="copy-link"]');
+  assert.equal(untrustedCopyBtn.disabled, true);
+  assert.equal(app.root.querySelector('[data-role="manual-copy-url"]'), null);
 });
