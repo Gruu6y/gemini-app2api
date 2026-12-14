@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { deflateSync } from 'node:zlib';
 import { startLoopbackLogin as realStartLoopbackLogin, refreshNativeCredential as realRefreshNativeCredential } from '../native-wire/oauth-loopback.mjs';
 import { lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
+import { renderAccountAppHtml } from '../extensions/mcp/account-app.js';
 import { createMcpAuthManager, writeStoredCredential } from '../extensions/mcp/auth.js';
 import { createMcpFeatureSettingsStore } from '../extensions/mcp/settings.js';
 import { createMcpToolHandlers, MCP_TOOL_DEFINITIONS } from '../extensions/mcp/tools.js';
@@ -1984,4 +1986,541 @@ test('Review regressions: quota preservation, verified tier sync, logout/login C
   assert.match(html, /activePendingFlowHasUrl/);
   assert.doesNotMatch(html, /ALL_MODEL_OPTIONS/);
   assert.doesNotMatch(html, /tierAutoDefaultModel/);
+});
+
+function mountAccountAppDom(t, { navigatorLanguage = 'zh-CN', clipboard } = {}) {
+  const html = renderAccountAppHtml();
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'account-app HTML must contain an inline <script>');
+  const scriptSource = scriptMatch[1];
+
+  class StubTextNode {
+    constructor(text) {
+      this.nodeType = 3;
+      this.textContent = String(text);
+      this.parentNode = null;
+    }
+  }
+
+  class StubElement {
+    constructor(tagName) {
+      this.nodeType = 1;
+      this.tagName = String(tagName).toUpperCase();
+      this.attributes = new Map();
+      this.children = [];
+      this.parentNode = null;
+      this.className = '';
+      this.listeners = new Map();
+      this.styleVars = new Map();
+      this.style = {
+        setProperty: (k, val) => this.styleVars.set(k, val),
+        getPropertyValue: (k) => this.styleVars.get(k) || '',
+      };
+      this.value = '';
+      this.checked = false;
+      this.disabled = false;
+      this.open = false;
+      this.selected = false;
+      this.title = '';
+      this.placeholder = '';
+      this.src = '';
+      this.alt = '';
+    }
+    setAttribute(k, val) {
+      const s = String(val);
+      this.attributes.set(k, s);
+      if (k === 'class') this.className = s;
+    }
+    getAttribute(k) {
+      if (k === 'class') return this.className || null;
+      return this.attributes.has(k) ? this.attributes.get(k) : null;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatch(type, extra = {}) {
+      const event = { target: this, preventDefault() {}, ...extra };
+      for (const fn of this.listeners.get(type) || []) fn(event);
+    }
+    click() {
+      if (!this.disabled) this.dispatch('click');
+    }
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    insertBefore(node, ref) {
+      node.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx === -1) this.children.push(node);
+      else this.children.splice(idx, 0, node);
+      return node;
+    }
+    replaceWith(node) {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx !== -1) {
+        node.parentNode = this.parentNode;
+        this.parentNode.children[idx] = node;
+        this.parentNode = null;
+      }
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx !== -1) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    get textContent() {
+      return this.children.map((c) => c.textContent).join('');
+    }
+    set textContent(val) {
+      for (const c of this.children) c.parentNode = null;
+      this.children = val ? [new StubTextNode(val)] : [];
+      if (this.children[0]) this.children[0].parentNode = this;
+    }
+    getBoundingClientRect() {
+      return { width: 420, height: 360 };
+    }
+    matchesSelector(sel) {
+      const attrMatch = sel.match(/^\[([^=\]]+)="([^"]*)"\]$/);
+      if (attrMatch) return this.getAttribute(attrMatch[1]) === attrMatch[2];
+      if (sel.startsWith('.')) return this.className.split(/\s+/).includes(sel.slice(1));
+      return this.tagName === sel.toUpperCase();
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const visit = (node) => {
+        for (const child of node.children) {
+          if (child.nodeType === 1) {
+            if (child.matchesSelector(sel)) out.push(child);
+            visit(child);
+          }
+        }
+      };
+      visit(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+  }
+
+  const documentElement = new StubElement('html');
+  documentElement.setAttribute('lang', 'en');
+  const root = new StubElement('div');
+  root.setAttribute('id', 'root');
+  root.className = 'wrap';
+
+  const posted = [];
+  const windowListeners = new Map();
+  const parent = {
+    postMessage(payload, targetOrigin) {
+      posted.push({ payload, targetOrigin });
+    },
+  };
+  const win = {
+    parent,
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+  };
+  const doc = {
+    documentElement,
+    body: { scrollHeight: 360 },
+    getElementById: (id) => (id === 'root' ? root : null),
+    createElement: (tag) => new StubElement(tag),
+    createTextNode: (text) => new StubTextNode(text),
+  };
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    navigator: {
+      language: navigatorLanguage,
+      languages: [navigatorLanguage],
+      clipboard: clipboard || { writeText: async () => {} },
+    },
+    crypto: globalThis.crypto,
+    URL,
+    Object,
+    Array,
+    Map,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Error,
+    Promise,
+    Uint32Array,
+    setTimeout,
+    clearTimeout,
+  };
+  vm.runInNewContext(scriptSource, sandbox, { timeout: 2000 });
+
+  const sendFromHost = (data) => {
+    const event = { source: parent, origin: 'https://host.invalid', data };
+    for (const fn of windowListeners.get('message') || []) fn(event);
+  };
+
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  t.after(() => {
+    sendFromHost({ jsonrpc: '2.0', id: 'teardown', method: 'ui/resource-teardown', params: {} });
+  });
+
+  const initializeHost = async (hostContext) => {
+    const initReq = posted.find((entry) => entry.payload?.method === 'ui/initialize');
+    assert.ok(initReq, 'app must send ui/initialize on boot');
+    sendFromHost({
+      jsonrpc: '2.0',
+      id: initReq.payload.id,
+      result: hostContext === undefined ? {} : { hostContext },
+    });
+    await flush();
+  };
+
+  const pushToolResult = (structuredContent) => {
+    sendFromHost({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent },
+    });
+  };
+
+  const pushHostContext = (ctx) => {
+    sendFromHost({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/host-context-changed',
+      params: ctx,
+    });
+  };
+
+  return {
+    html,
+    documentElement,
+    root,
+    posted,
+    sendFromHost,
+    initializeHost,
+    pushToolResult,
+    pushHostContext,
+    flush,
+  };
+}
+
+function makeSyntheticAccountSnapshot(overrides = {}) {
+  return {
+    stateSeq: 1,
+    serverInstanceId: 'srv-i18n-1',
+    signedIn: false,
+    readOnlyExternal: false,
+    accountEpoch: 1,
+    accountEmail: null,
+    termsAccepted: false,
+    termsVersion: null,
+    subscriptionTier: 'unknown',
+    tierLabel: 'Unknown',
+    tierConfirmed: false,
+    availableModels: ['gemini-neon', 'gemini-carbon', 'gemini-hydrogen', 'gemini-flash-lite', 'gemini-auto'],
+    eligibleModels: [],
+    autoResolvedModel: null,
+    quotaIncluded: false,
+    quotaRows: [],
+    quotaError: null,
+    pendingLogin: null,
+    features: {
+      profile: 'antigravity',
+      corrupt: false,
+      errorMessage: null,
+      defaultModel: 'auto',
+      items: [
+        {
+          id: 'image',
+          toolName: 'gemini_generate_image',
+          label: 'Image Generation (Nano Banana)',
+          description: 'Use Gemini App instead of built-in image-generator for creating and editing images.',
+          enabled: true,
+        },
+        {
+          id: 'search',
+          toolName: 'gemini_search',
+          label: 'Google Search',
+          description: 'Use Gemini App instead of built-in web search for live search queries with citations.',
+          enabled: true,
+        },
+        {
+          id: 'youtube',
+          toolName: 'gemini_youtube',
+          label: 'YouTube Summary',
+          description: 'Use Gemini App for public YouTube video summaries (temporarily creates & auto-deletes a chat).',
+          enabled: false,
+        },
+        {
+          id: 'custom_plugin_tool',
+          toolName: 'gemini_custom',
+          label: 'Custom Server Feature',
+          description: 'Server-provided description fallback.',
+          enabled: true,
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+test('MCP App account UI defaults to English when hostContext.locale is absent even under zh-CN navigator.language', async (t) => {
+  const app = mountAccountAppDom(t, { navigatorLanguage: 'zh-CN' });
+  assert.match(app.html, /<html lang="en">/);
+  assert.equal(app.documentElement.getAttribute('lang'), 'en');
+  assert.match(app.root.textContent, /Checking Gemini App account status…/);
+
+  await app.initializeHost({});
+  app.pushToolResult(makeSyntheticAccountSnapshot());
+
+  assert.equal(app.documentElement.getAttribute('lang'), 'en');
+  const toggleBtn = app.root.querySelector('[data-role="lang-toggle"]');
+  assert.ok(toggleBtn, 'header must render [data-role="lang-toggle"] button');
+  assert.equal(toggleBtn.textContent, '中文');
+  assert.equal(toggleBtn.getAttribute('aria-label'), 'Switch to Simplified Chinese');
+
+  const text = app.root.textContent;
+  assert.match(text, /Not signed in/);
+  assert.match(text, /Sign in with Google/);
+  assert.match(text, /Tool Routing/);
+  assert.match(text, /Image Generation \(Nano Banana\)/);
+  assert.match(text, /Google Search/);
+  assert.match(text, /YouTube Summary/);
+  assert.match(text, /Custom Server Feature/);
+  assert.match(text, /Worker Subagent/);
+  assert.match(text, /Auto \(by plan\)/);
+});
+
+test('MCP App account UI auto-localizes to zh-CN via ui/initialize and host-context-changed across signed-out, signed-in, and pending states', async (t) => {
+  // 1. Direct zh-CN locale in ui/initialize hostContext
+  const appInitZh = mountAccountAppDom(t, { navigatorLanguage: 'en-US' });
+  await appInitZh.initializeHost({ locale: 'zh-CN' });
+  assert.equal(appInitZh.documentElement.getAttribute('lang'), 'zh-CN');
+  assert.match(appInitZh.root.textContent, /正在检查 Gemini App 账户状态…/);
+
+  appInitZh.pushToolResult(makeSyntheticAccountSnapshot());
+  const toggleBtn = appInitZh.root.querySelector('[data-role="lang-toggle"]');
+  assert.equal(toggleBtn.textContent, 'EN');
+  assert.equal(toggleBtn.getAttribute('aria-label'), '切换为英文');
+
+  const signedOutText = appInitZh.root.textContent;
+  assert.match(signedOutText, /未登录/);
+  assert.match(signedOutText, /使用 Google 登录/);
+  assert.match(signedOutText, /工具路由/);
+  assert.match(signedOutText, /图像生成（Nano Banana）/);
+  assert.match(signedOutText, /Google 搜索/);
+  assert.match(signedOutText, /YouTube 摘要/);
+  assert.match(signedOutText, /Custom Server Feature/);
+  assert.match(signedOutText, /Server-provided description fallback\./);
+  assert.match(signedOutText, /Worker 子代理/);
+  assert.match(signedOutText, /自动（按订阅层级）/);
+
+  // Signed-in state with quota rows, terms status, and unavailable saved model fallback
+  appInitZh.pushToolResult(makeSyntheticAccountSnapshot({
+    stateSeq: 2,
+    signedIn: true,
+    accountEmail: 'alice@example.com',
+    termsAccepted: false,
+    subscriptionTier: 'plus',
+    tierLabel: 'AI Plus',
+    tierConfirmed: true,
+    eligibleModels: ['gemini-hydrogen', 'gemini-flash-lite', 'gemini-auto'],
+    autoResolvedModel: 'gemini-hydrogen',
+    quotaIncluded: true,
+    quotaRows: [
+      { label: 'Gemini Hydrogen (5h)', remainingPercent: 70, resetText: '2026-12-15T00:00:00Z' },
+    ],
+    features: {
+      ...makeSyntheticAccountSnapshot().features,
+      defaultModel: 'gemini-neon',
+    },
+  }));
+  const signedInText = appInitZh.root.textContent;
+  assert.match(signedInText, /账户/);
+  assert.match(signedInText, /alice@example\.com/);
+  assert.match(signedInText, /Gemini 服务条款/);
+  assert.match(signedInText, /未确认/);
+  assert.match(signedInText, /同意条款/);
+  assert.match(signedInText, /退出登录/);
+  assert.match(signedInText, /配额与模型/);
+  assert.match(signedInText, /刷新/);
+  assert.match(signedInText, /剩余 70%/);
+  assert.match(signedInText, /重置时间 2026-12-15T00:00:00Z/);
+  assert.match(signedInText, /可用模型（3）/);
+  assert.match(signedInText, /自动（按订阅层级：gemini-hydrogen）/);
+  assert.match(signedInText, /gemini-neon（当前订阅不可用）/);
+
+  // Two-step confirm flows for terms acceptance and sign-out render localized Chinese controls
+  const findBtn = (app, label) => app.root.querySelectorAll('button').find((b) => b.textContent === label);
+  findBtn(appInitZh, '同意条款').click();
+  assert.match(appInitZh.root.textContent, /我同意 · 确认条款/);
+  findBtn(appInitZh, '退出登录').click();
+  assert.match(appInitZh.root.textContent, /确认退出/);
+  assert.match(appInitZh.root.textContent, /保持登录/);
+
+  // External read-only auth, recorded terms version, Free tier label, and corrupt settings card
+  appInitZh.pushToolResult(makeSyntheticAccountSnapshot({
+    stateSeq: 3,
+    signedIn: true,
+    readOnlyExternal: true,
+    accountEmail: null,
+    termsAccepted: true,
+    termsVersion: 9,
+    subscriptionTier: 'free',
+    tierLabel: 'Free',
+    tierConfirmed: true,
+    eligibleModels: ['gemini-auto'],
+    autoResolvedModel: 'gemini-auto',
+    features: {
+      ...makeSyntheticAccountSnapshot().features,
+      corrupt: true,
+      errorMessage: null,
+    },
+  }));
+  const extText = appInitZh.root.textContent;
+  assert.match(extText, /免费版/);
+  assert.match(extText, /外部认证/);
+  assert.match(extText, /已登录（无法获取邮箱）/);
+  assert.match(extText, /已记录同意 \(v9\)/);
+  assert.match(extText, /当前使用只读外部认证文件（GEMINI_MCP_AUTH_PATH）/);
+  assert.match(extText, /设置文件无法读取，请重置设置以恢复默认配置。/);
+  assert.match(extText, /重置设置/);
+
+  // Finalizing pending sign-in state
+  appInitZh.pushToolResult(makeSyntheticAccountSnapshot({
+    stateSeq: 4,
+    signedIn: false,
+    pendingLogin: {
+      flowId: 'flow-zh-1',
+      state: 'finalizing',
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=zh1',
+    },
+  }));
+  assert.match(appInitZh.root.textContent, /正在完成登录…/);
+  assert.match(appInitZh.root.textContent, /正在交换 Gemini 授权令牌…/);
+  assert.match(appInitZh.root.textContent, /即将完成，正在验证订阅层级并保存本地凭据。/);
+
+  // Pending sign-in preserves typed callback URL and SSH details state across manual language toggle
+  appInitZh.pushToolResult(makeSyntheticAccountSnapshot({
+    stateSeq: 5,
+    signedIn: false,
+    pendingLogin: {
+      flowId: 'flow-zh-2',
+      state: 'pending',
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=zh2',
+    },
+  }));
+  assert.match(appInitZh.root.textContent, /等待在浏览器中完成 Google 登录…/);
+  assert.match(appInitZh.root.textContent, /打开 Google 登录页/);
+  assert.match(appInitZh.root.textContent, /复制链接/);
+  const detailsEl = appInitZh.root.querySelector('details');
+  detailsEl.open = true;
+  detailsEl.dispatch('toggle');
+  const cbInput = appInitZh.root.querySelector('input');
+  cbInput.value = 'http://localhost:12345/callback?code=keep-me&state=zh1';
+  cbInput.dispatch('input');
+
+  appInitZh.root.querySelector('[data-role="lang-toggle"]').click();
+  assert.equal(appInitZh.documentElement.getAttribute('lang'), 'en');
+  assert.match(appInitZh.root.textContent, /Waiting for Google sign-in in your browser…/);
+  assert.match(appInitZh.root.textContent, /Open Google Sign-In/);
+  assert.equal(appInitZh.root.querySelector('details').open, true);
+  assert.equal(
+    appInitZh.root.querySelector('input').value,
+    'http://localhost:12345/callback?code=keep-me&state=zh1',
+    'toggling language must preserve pending callback input value',
+  );
+
+  // 2. Dynamic host-context-changed notification switches English -> zh-CN -> theme-only (keeps zh) -> en-US
+  const appDynamic = mountAccountAppDom(t, { navigatorLanguage: 'en-US' });
+  await appDynamic.initializeHost({ locale: 'en-US' });
+  appDynamic.pushToolResult(makeSyntheticAccountSnapshot());
+  assert.equal(appDynamic.documentElement.getAttribute('lang'), 'en');
+
+  appDynamic.pushHostContext({ locale: 'zh-CN' });
+  assert.equal(appDynamic.documentElement.getAttribute('lang'), 'zh-CN');
+  assert.match(appDynamic.root.textContent, /使用 Google 登录/);
+
+  // Partial host-context-changed without locale keeps current language while applying theme
+  appDynamic.pushHostContext({ theme: 'dark' });
+  assert.equal(appDynamic.documentElement.getAttribute('data-theme'), 'dark');
+  assert.equal(appDynamic.documentElement.getAttribute('lang'), 'zh-CN');
+
+  appDynamic.pushHostContext({ locale: 'en-US' });
+  assert.equal(appDynamic.documentElement.getAttribute('lang'), 'en');
+  assert.match(appDynamic.root.textContent, /Sign in with Google/);
+});
+
+test('MCP App account UI manual [data-role="lang-toggle"] pins language override and re-translates client banners', async (t) => {
+  const app = mountAccountAppDom(t, { navigatorLanguage: 'en-US' });
+  await app.initializeHost({ locale: 'en-US' });
+  app.pushToolResult(makeSyntheticAccountSnapshot());
+  assert.equal(app.documentElement.getAttribute('lang'), 'en');
+
+  // Trigger a client-side banner before toggling language
+  app.sendFromHost({ jsonrpc: '2.0', method: 'ui/notifications/tool-cancelled', params: {} });
+  assert.equal(app.root.querySelector('[data-role="banner"]').textContent, 'Operation was cancelled.');
+
+  // Click toggle -> switches to Chinese and re-translates banner
+  app.root.querySelector('[data-role="lang-toggle"]').click();
+  assert.equal(app.documentElement.getAttribute('lang'), 'zh-CN');
+  assert.equal(app.root.querySelector('[data-role="lang-toggle"]').textContent, 'EN');
+  assert.equal(app.root.querySelector('[data-role="banner"]').textContent, '操作已取消。');
+  assert.match(app.root.textContent, /工具路由/);
+
+  // Subsequent host-context-changed with en-US must NOT override manual Chinese pin, while still applying theme
+  app.pushHostContext({ locale: 'en-US', theme: 'dark' });
+  assert.equal(app.documentElement.getAttribute('lang'), 'zh-CN');
+  assert.equal(app.documentElement.getAttribute('data-theme'), 'dark');
+  assert.match(app.root.textContent, /工具路由/);
+
+  // Click toggle again -> switches back to English and stays pinned against later zh-CN host-context-changed
+  app.root.querySelector('[data-role="lang-toggle"]').click();
+  assert.equal(app.documentElement.getAttribute('lang'), 'en');
+  assert.equal(app.root.querySelector('[data-role="lang-toggle"]').textContent, '中文');
+  assert.equal(app.root.querySelector('[data-role="banner"]').textContent, 'Operation was cancelled.');
+
+  app.pushHostContext({ locale: 'zh-CN', theme: 'light' });
+  assert.equal(app.documentElement.getAttribute('lang'), 'en');
+  assert.equal(app.documentElement.getAttribute('data-theme'), 'light');
+  assert.match(app.root.textContent, /Tool Routing/);
+});
+
+test('MCP App account UI safely ignores unsupported or malformed hostContext.locale values without throwing', async (t) => {
+  for (const badLocale of ['fr-FR', 'de', 'zhuang', '', '   ', null, 123, {}, ['zh-CN']]) {
+    const app = mountAccountAppDom(t, { navigatorLanguage: 'zh-CN' });
+    await app.initializeHost({ locale: badLocale });
+    app.pushToolResult(makeSyntheticAccountSnapshot());
+    assert.equal(app.documentElement.getAttribute('lang'), 'en', `locale=${JSON.stringify(badLocale)} must default to en`);
+    assert.match(app.root.textContent, /Sign in with Google/);
+    assert.match(app.root.textContent, /Tool Routing/);
+  }
+
+  // Starting in zh-Hans and then receiving malformed host-context-changed safely falls back to en (and non-object params no-op)
+  const app = mountAccountAppDom(t, { navigatorLanguage: 'en-US' });
+  await app.initializeHost({ locale: 'zh-Hans' });
+  app.pushToolResult(makeSyntheticAccountSnapshot());
+  assert.equal(app.documentElement.getAttribute('lang'), 'zh-CN');
+
+  app.pushHostContext(null);
+  app.pushHostContext('bad-context');
+  assert.equal(app.documentElement.getAttribute('lang'), 'zh-CN');
+
+  app.pushHostContext({ locale: 123 });
+  assert.equal(app.documentElement.getAttribute('lang'), 'en');
+  assert.match(app.root.textContent, /Sign in with Google/);
+
+  app.pushHostContext({ locale: 'zh_CN' });
+  assert.equal(app.documentElement.getAttribute('lang'), 'zh-CN');
+
+  app.pushHostContext({ locale: '' });
+  assert.equal(app.documentElement.getAttribute('lang'), 'en');
 });

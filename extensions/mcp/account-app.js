@@ -106,6 +106,26 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     justify-content: space-between;
     gap: 10px;
   }
+  .header-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .lang-btn {
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    border-color: var(--border-subtle);
+    color: var(--fg-muted);
+    line-height: 1.3;
+  }
+  .lang-btn:hover:not(:disabled) {
+    color: var(--fg);
+    border-color: var(--accent);
+  }
   .brand {
     display: flex;
     align-items: center;
@@ -400,6 +420,215 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   let resizeObserver = null;
   let activePendingFlowDomId = null;
   let activePendingFlowHasUrl = false;
+  let lang = 'en';
+  let langManual = false;
+
+  const I18N = {
+    en: {
+      langToggle: '中文',
+      langToggleAria: 'Switch to Simplified Chinese',
+      headerSubtitle: 'OAuth HTTP/2 · Separate Gemini App quota',
+      pillFinalizing: 'Finishing sign-in…',
+      pillSigningIn: 'Signing in…',
+      pillSignedIn: 'Signed in',
+      pillNotSignedIn: 'Not signed in',
+      loadingStatus: 'Checking Gemini App account status…',
+      pendingFinalizingTitle: 'Exchanging scoped Gemini token…',
+      pendingWaitingTitle: 'Waiting for Google sign-in in your browser…',
+      pendingFinalizingDesc: 'Almost done. Verifying subscription tier and saving local credentials.',
+      pendingWaitingDesc: 'Finish signing in on Google. This panel updates automatically once the localhost callback completes.',
+      openGoogleSignIn: 'Open Google Sign-In',
+      copyLink: 'Copy Link',
+      cancel: 'Cancel',
+      sshSummary: 'Headless / SSH? Paste localhost redirect URL',
+      submit: 'Submit',
+      signedOutIntro: 'Sign in with your Google account to use Gemini App quota (Neon, Carbon, Hydrogen, Google Search, Nano Banana image generation, and YouTube analysis) from Antigravity.',
+      acceptTermsCheckbox: 'Accept Gemini ToS (off: sign in only; you can accept later from the Account card or the official Gemini App).',
+      starting: 'Starting…',
+      signInWithGoogle: 'Sign in with Google',
+      sectionAccount: 'Account',
+      externalAuthBadge: 'External auth',
+      signedInEmailUnavailable: 'Signed in (email unavailable)',
+      unconfirmedTier: 'Unconfirmed tier',
+      termsLabel: 'Gemini terms',
+      termsRecorded: 'Acceptance recorded',
+      termsRecordedVersion: (v) => 'Acceptance recorded (v' + v + ')',
+      termsNotConfirmed: 'Not confirmed',
+      acceptTerms: 'Accept terms',
+      confirmAcceptTerms: 'I agree · accept terms',
+      externalAuthBanner: 'Using a read-only external auth file (GEMINI_MCP_AUTH_PATH). Sign-in and sign-out are managed externally.',
+      signOut: 'Sign Out',
+      confirmSignOut: 'Confirm Sign Out',
+      keepSignedIn: 'Keep Signed In',
+      sectionToolRouting: 'Tool Routing',
+      profileTag: (p) => 'profile: ' + p,
+      corruptSettingsFallback: 'Settings file is unreadable. Reset settings to restore defaults.',
+      resetSettings: 'Reset Settings',
+      toolRoutingHint: 'When ON, ask Antigravity normally to generate images, search the web, or summarize YouTube links; it routes through your Gemini App quota automatically. Turn OFF to use built-in tools.',
+      sectionWorkerSubagent: 'Worker Subagent',
+      workerDefaultModel: 'Default model',
+      workerDefaultModelDesc: 'Used when gemini-app-worker runs without an explicit model.',
+      workerSelectAria: 'Worker subagent default model',
+      workerAutoByPlan: 'Auto (by plan)',
+      workerAutoByPlanModel: (m) => 'Auto (by plan: ' + m + ')',
+      workerModelUnavailable: (m) => m + ' (unavailable on this plan)',
+      workerModelUnavailableNotice: (saved, tier, autoModel) =>
+        'Saved model "' + saved + '" is unavailable on ' + (tier || 'this plan') + '; currently falling back to ' + autoModel + '.',
+      sectionUsageModels: 'Usage & Models',
+      refresh: 'Refresh',
+      refreshing: 'Refreshing…',
+      quotaPctLeft: (pct) => pct + '% left',
+      quotaResets: (resetText) => 'resets ' + resetText,
+      quotaDefaultLabel: 'Usage window',
+      quotaAvailable: 'Available',
+      quotaEmptyHint: 'Click Refresh to fetch live Google Gemini rolling usage windows.',
+      availableModels: (count) => 'Available models (' + count + ')',
+      tierUnconfirmedModelsHint: 'Subscription tier not yet confirmed. Click Refresh to detect eligible models.',
+      footer: 'Official Google OAuth + native HTTP/2. Zero browser cookies or Keychain scraping. Unofficial interoperability tool.',
+      signedInAs: (email) => 'Signed in as ' + email + '.',
+      signedInGeneric: 'Signed in to Google Gemini.',
+      operationFailed: 'Operation failed',
+      requestFailed: 'Request failed',
+      untrustedSignInUrl: 'Refused to open an untrusted sign-in URL.',
+      browserAutoOpenFailed: 'Browser did not auto-open. Click "Copy Link" below and open it in your browser.',
+      copiedUrl: 'Sign-in URL copied to clipboard.',
+      operationCancelled: 'Operation was cancelled.',
+      couldNotLoadStatus: 'Could not load account status.',
+      failedConnectHost: (msg) => 'Failed to connect to host: ' + (msg || 'unknown error'),
+    },
+    zh: {
+      langToggle: 'EN',
+      langToggleAria: '切换为英文',
+      headerSubtitle: 'OAuth HTTP/2 · 独立 Gemini App 配额',
+      pillFinalizing: '正在完成登录…',
+      pillSigningIn: '正在登录…',
+      pillSignedIn: '已登录',
+      pillNotSignedIn: '未登录',
+      loadingStatus: '正在检查 Gemini App 账户状态…',
+      pendingFinalizingTitle: '正在交换 Gemini 授权令牌…',
+      pendingWaitingTitle: '等待在浏览器中完成 Google 登录…',
+      pendingFinalizingDesc: '即将完成，正在验证订阅层级并保存本地凭据。',
+      pendingWaitingDesc: '请在 Google 页面完成登录，本地回调完成后此面板会自动更新。',
+      openGoogleSignIn: '打开 Google 登录页',
+      copyLink: '复制链接',
+      cancel: '取消',
+      sshSummary: '无头环境 / SSH？粘贴本地回调 URL',
+      submit: '提交',
+      signedOutIntro: '使用你的 Google 账户登录，即可在 Antigravity 中调用 Gemini App 配额（Neon、Carbon、Hydrogen、Google 搜索、Nano Banana 生图与 YouTube 视频分析）。',
+      acceptTermsCheckbox: '同意 Gemini 服务条款（默认关闭：仅登录；之后也可在账户卡片或官方 Gemini App 中确认）。',
+      starting: '正在启动…',
+      signInWithGoogle: '使用 Google 登录',
+      sectionAccount: '账户',
+      externalAuthBadge: '外部认证',
+      signedInEmailUnavailable: '已登录（无法获取邮箱）',
+      unconfirmedTier: '未确认订阅层级',
+      termsLabel: 'Gemini 服务条款',
+      termsRecorded: '已记录同意',
+      termsRecordedVersion: (v) => '已记录同意 (v' + v + ')',
+      termsNotConfirmed: '未确认',
+      acceptTerms: '同意条款',
+      confirmAcceptTerms: '我同意 · 确认条款',
+      externalAuthBanner: '当前使用只读外部认证文件（GEMINI_MCP_AUTH_PATH），登录与退出由外部管理。',
+      signOut: '退出登录',
+      confirmSignOut: '确认退出',
+      keepSignedIn: '保持登录',
+      sectionToolRouting: '工具路由',
+      profileTag: (p) => '配置档：' + p,
+      corruptSettingsFallback: '设置文件无法读取，请重置设置以恢复默认配置。',
+      resetSettings: '重置设置',
+      toolRoutingHint: '开启后，直接向 Antigravity 发起生图、联网搜索或 YouTube 视频摘要请求时，会自动通过 Gemini App 配额路由；关闭后将改用内置工具。',
+      sectionWorkerSubagent: 'Worker 子代理',
+      workerDefaultModel: '默认模型',
+      workerDefaultModelDesc: '未显式指定模型时，gemini-app-worker 默认使用此模型。',
+      workerSelectAria: 'Worker 子代理默认模型',
+      workerAutoByPlan: '自动（按订阅层级）',
+      workerAutoByPlanModel: (m) => '自动（按订阅层级：' + m + '）',
+      workerModelUnavailable: (m) => m + '（当前订阅不可用）',
+      workerModelUnavailableNotice: (saved, tier, autoModel) =>
+        '已保存的模型 "' + saved + '" 在当前订阅' + (tier ? '（' + tier + '）' : '上') + '不可用，当前自动回退至 ' + autoModel + '。',
+      sectionUsageModels: '配额与模型',
+      refresh: '刷新',
+      refreshing: '刷新中…',
+      quotaPctLeft: (pct) => '剩余 ' + pct + '%',
+      quotaResets: (resetText) => '重置时间 ' + resetText,
+      quotaDefaultLabel: '配额窗口',
+      quotaAvailable: '可用',
+      quotaEmptyHint: '点击“刷新”获取实时 Google Gemini 滚动配额窗口。',
+      availableModels: (count) => '可用模型（' + count + '）',
+      tierUnconfirmedModelsHint: '尚未确认订阅层级，点击“刷新”以检测可用模型。',
+      footer: '官方 Google OAuth + 原生 HTTP/2。不读取浏览器 Cookie 或钥匙串。非官方互通工具。',
+      signedInAs: (email) => '已登录：' + email + '。',
+      signedInGeneric: '已登录 Google Gemini。',
+      operationFailed: '操作失败',
+      requestFailed: '请求失败',
+      untrustedSignInUrl: '已拒绝打开不受信任的登录链接。',
+      browserAutoOpenFailed: '浏览器未能自动打开，请点击下方“复制链接”后在浏览器中手动打开。',
+      copiedUrl: '登录链接已复制到剪贴板。',
+      operationCancelled: '操作已取消。',
+      couldNotLoadStatus: '无法加载账户状态。',
+      failedConnectHost: (msg) => '连接宿主失败：' + (msg || '未知错误'),
+    },
+  };
+
+  const FEATURE_ZH = {
+    image: {
+      label: '图像生成（Nano Banana）',
+      description: '使用 Gemini App 替代内置生图工具来创建和编辑图像。',
+    },
+    search: {
+      label: 'Google 搜索',
+      description: '使用 Gemini App 替代内置联网搜索，获取带引用的实时搜索结果。',
+    },
+    youtube: {
+      label: 'YouTube 摘要',
+      description: '使用 Gemini App 总结公开 YouTube 视频（会临时创建并自动删除对话）。',
+    },
+  };
+
+  function resolveLang(raw) {
+    if (typeof raw !== 'string') return 'en';
+    return /^zh(?:$|[-_])/i.test(raw.trim()) ? 'zh' : 'en';
+  }
+
+  function syncDocumentLang() {
+    document.documentElement.setAttribute('lang', lang === 'zh' ? 'zh-CN' : 'en');
+  }
+
+  function t(key, ...args) {
+    const table = I18N[lang] || I18N.en;
+    const entry = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : I18N.en[key];
+    return typeof entry === 'function' ? entry(...args) : String(entry || '');
+  }
+
+  function featureCopy(item) {
+    const zh = lang === 'zh' && item && typeof item.id === 'string' && Object.prototype.hasOwnProperty.call(FEATURE_ZH, item.id)
+      ? FEATURE_ZH[item.id]
+      : null;
+    return {
+      label: (zh && zh.label) || String((item && item.label) || (item && item.id) || ''),
+      description: (zh && zh.description) || String((item && item.description) || ''),
+    };
+  }
+
+  function displayTierLabel() {
+    if (lang === 'zh' && (state.subscriptionTier === 'free' || state.tierLabel === 'Free')) {
+      return '免费版';
+    }
+    return state.tierLabel;
+  }
+
+  function resolveBannerText(banner) {
+    if (!banner) return '';
+    if (banner.key) return t(banner.key, ...(banner.args || []));
+    return String(banner.text || '');
+  }
+
+  function onToggleLang() {
+    langManual = true;
+    lang = lang === 'zh' ? 'en' : 'zh';
+    syncDocumentLang();
+    render();
+  }
 
   let state = {
     loading: true,
@@ -424,6 +653,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     acceptTerms: false,
     confirmTermsSnapshot: null,
     callbackInput: '',
+    sshDetailsOpen: false,
+    modelsDetailsOpen: false,
     confirmLogoutSnapshot: null,
     banner: null,
   };
@@ -467,6 +698,14 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         if (typeof key === 'string' && key.startsWith('--') && typeof value === 'string') {
           document.documentElement.style.setProperty(key, value);
         }
+      }
+    }
+    if (!langManual && Object.prototype.hasOwnProperty.call(ctx, 'locale') && ctx.locale !== undefined) {
+      const nextLang = resolveLang(ctx.locale);
+      if (nextLang !== lang) {
+        lang = nextLang;
+        syncDocumentLang();
+        render();
       }
     }
   }
@@ -615,6 +854,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
     if (!nextPending || nextFlowId !== prevFlowId) {
       state.callbackInput = '';
+      state.sshDetailsOpen = false;
       state.acceptTerms = false;
     }
     if (!state.signedIn) {
@@ -633,10 +873,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     } else if (data.notice) {
       state.banner = { kind: data.noticeKind || 'info', text: String(data.notice) };
     } else if (wasPending && !nextPending && state.signedIn) {
-      state.banner = {
-        kind: 'ok',
-        text: state.accountEmail ? 'Signed in as ' + state.accountEmail + '.' : 'Signed in to Google Gemini.',
-      };
+      state.banner = state.accountEmail
+        ? { kind: 'ok', key: 'signedInAs', args: [state.accountEmail] }
+        : { kind: 'ok', key: 'signedInGeneric' };
     }
 
     const samePendingFlow =
@@ -674,8 +913,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         applyStructured(res.structuredContent, reqSeq);
       } else if (res && res.isError) {
         state.loading = false;
-        const text = (res.content && res.content[0] && res.content[0].text) || 'Operation failed';
-        state.banner = { kind: 'err', text };
+        const rawText = res.content && res.content[0] && res.content[0].text;
+        state.banner = rawText ? { kind: 'err', text: String(rawText) } : { kind: 'err', key: 'operationFailed' };
         render();
       } else if (state.loading) {
         state.loading = false;
@@ -686,7 +925,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       if (!disposed) {
         state.loading = false;
         if (!silent) {
-          state.banner = { kind: 'err', text: (err && err.message) || 'Request failed' };
+          state.banner = err && err.message
+            ? { kind: 'err', text: String(err.message) }
+            : { kind: 'err', key: 'requestFailed' };
           render();
         } else if (state.loading) {
           render();
@@ -703,18 +944,18 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
   async function openExternalUrl(url) {
     if (!isTrustedGoogleAuthUrl(url)) {
-      state.banner = { kind: 'err', text: 'Refused to open an untrusted sign-in URL.' };
+      state.banner = { kind: 'err', key: 'untrustedSignInUrl' };
       render();
       return;
     }
     try {
       const res = await sendRequest('ui/open-link', { url });
       if (res && res.isError) {
-        state.banner = { kind: 'info', text: 'Browser did not auto-open. Click "Copy Link" below and open it in your browser.' };
+        state.banner = { kind: 'info', key: 'browserAutoOpenFailed' };
         render();
       }
     } catch {
-      state.banner = { kind: 'info', text: 'Browser did not auto-open. Click "Copy Link" below and open it in your browser.' };
+      state.banner = { kind: 'info', key: 'browserAutoOpenFailed' };
       render();
     }
   }
@@ -748,6 +989,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     const flowId = state.pendingLogin && state.pendingLogin.flowId;
     state.acceptTerms = false;
     state.callbackInput = '';
+    state.sshDetailsOpen = false;
     await callTool('gemini_account_ui_action', { action: 'cancel_login', ...(flowId ? { flow_id: flowId } : {}) });
   }
 
@@ -829,12 +1071,12 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       ? state.eligibleModels
       : state.availableModels;
     const autoResolved = state.signedIn && state.tierConfirmed ? state.autoResolvedModel : null;
-    const autoLabel = autoResolved ? 'Auto (by plan: ' + autoResolved + ')' : 'Auto (by plan)';
+    const autoLabel = autoResolved ? t('workerAutoByPlanModel', autoResolved) : t('workerAutoByPlan');
     const savedUnavailable = savedDefault !== 'auto' && eligible.indexOf(savedDefault) === -1;
 
     const optionSpecs = [{ value: 'auto', label: autoLabel }];
     if (savedUnavailable) {
-      optionSpecs.push({ value: savedDefault, label: savedDefault + ' (unavailable on this plan)' });
+      optionSpecs.push({ value: savedDefault, label: t('workerModelUnavailable', savedDefault) });
     }
     for (const id of eligible) {
       optionSpecs.push({ value: id, label: id });
@@ -843,7 +1085,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     const selectEl = el(
       'select',
       {
-        'aria-label': 'Worker subagent default model',
+        'aria-label': t('workerSelectAria'),
         'data-role': 'worker-default-model',
         disabled: state.busy || Boolean(features.corrupt),
         onchange: (e) => onSetDefaultModel(e.target.value),
@@ -856,18 +1098,18 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
     return el('div', { class: 'card' },
       el('div', { class: 'section-head' },
-        el('span', { class: 'section-title' }, 'Worker Subagent'),
+        el('span', { class: 'section-title' }, t('sectionWorkerSubagent')),
         el('span', { class: 'subtitle' }, 'gemini-app-worker'),
       ),
       el('div', { class: 'feature-row' },
         el('div', { class: 'feature-info' },
-          el('div', { class: 'feature-name' }, 'Default model'),
-          el('div', { class: 'feature-desc' }, 'Used when gemini-app-worker runs without an explicit model.'),
+          el('div', { class: 'feature-name' }, t('workerDefaultModel')),
+          el('div', { class: 'feature-desc' }, t('workerDefaultModelDesc')),
         ),
         selectEl,
       ),
       savedUnavailable && autoResolved
-        ? el('div', { class: 'subtitle' }, 'Saved model "' + savedDefault + '" is unavailable on ' + (state.tierLabel || 'this plan') + '; currently falling back to ' + autoResolved + '.')
+        ? el('div', { class: 'subtitle' }, t('workerModelUnavailableNotice', savedDefault, state.tierLabel && state.tierLabel !== 'Unknown' ? displayTierLabel() : '', autoResolved))
         : null,
     );
   }
@@ -879,40 +1121,41 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (!toggleItems.length) return null;
     const rows = toggleItems.map((item) => {
       const checked = Boolean(item.enabled);
+      const copy = featureCopy(item);
       const toggle = el('button', {
         type: 'button',
         class: 'switch',
         role: 'switch',
         'aria-checked': checked ? 'true' : 'false',
-        'aria-label': String(item.label || item.id),
+        'aria-label': copy.label,
         disabled: state.busy || Boolean(features.corrupt),
         onclick: () => onToggleFeature(item.id, !checked),
       }, el('span', { class: 'switch-knob' }));
       return el('div', { class: 'feature-row', 'data-feature': String(item.id) },
         el('div', { class: 'feature-info' },
-          el('div', { class: 'feature-name' }, String(item.label || item.id)),
-          el('div', { class: 'feature-desc' }, String(item.description || '')),
+          el('div', { class: 'feature-name' }, copy.label),
+          el('div', { class: 'feature-desc' }, copy.description),
         ),
         toggle,
       );
     });
     return el('div', { class: 'card' },
       el('div', { class: 'section-head' },
-        el('span', { class: 'section-title' }, 'Tool Routing'),
+        el('span', { class: 'section-title' }, t('sectionToolRouting')),
         features.profile && features.profile !== 'default'
-          ? el('span', { class: 'subtitle' }, 'profile: ' + String(features.profile))
+          ? el('span', { class: 'subtitle' }, t('profileTag', String(features.profile)))
           : null,
       ),
       features.corrupt
         ? el('div', { class: 'banner err' },
-            String(features.errorMessage || 'Settings file is unreadable. Reset settings to restore defaults.'),
+            String(features.errorMessage || t('corruptSettingsFallback')),
             el('div', { class: 'btn-row', style: 'margin-top:8px' },
-              el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onResetFeatures }, 'Reset Settings'),
+              el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onResetFeatures }, t('resetSettings')),
             ),
           )
         : null,
       el('div', { class: 'feature-list' }, ...rows),
-      el('div', { class: 'subtitle' }, 'When ON, ask Antigravity normally to generate images, search the web, or summarize YouTube links; it routes through your Gemini App quota automatically. Turn OFF to use built-in tools.'),
+      el('div', { class: 'subtitle' }, t('toolRoutingHint')),
     );
   }
 
@@ -921,9 +1164,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     const pct = hasPct ? Math.max(0, Math.min(100, Math.round(row.remainingPercent))) : null;
     const fillClass = pct === null ? '' : pct <= 15 ? 'err' : pct <= 35 ? 'warn' : '';
     const rightParts = [];
-    if (pct !== null) rightParts.push(pct + '% left');
+    if (pct !== null) rightParts.push(t('quotaPctLeft', pct));
     else if (row.valueText) rightParts.push(String(row.valueText));
-    if (row.resetText) rightParts.push('resets ' + String(row.resetText));
+    if (row.resetText) rightParts.push(t('quotaResets', String(row.resetText)));
     let track = null;
     if (pct !== null) {
       const fill = el('div', { class: 'bar-fill ' + fillClass });
@@ -932,8 +1175,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     }
     return el('div', { class: 'quota-row' },
       el('div', { class: 'quota-meta' },
-        el('span', { class: 'quota-label' }, String(row.label || 'Usage window')),
-        el('span', { class: 'quota-val' }, rightParts.join(' · ') || 'Available'),
+        el('span', { class: 'quota-label' }, String(row.label || t('quotaDefaultLabel'))),
+        el('span', { class: 'quota-val' }, rightParts.join(' · ') || t('quotaAvailable')),
       ),
       track,
     );
@@ -942,7 +1185,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
   function updateBannerOnly() {
     const existing = root.querySelector('[data-role="banner"]');
     if (state.banner) {
-      const node = el('div', { class: 'banner ' + state.banner.kind, 'data-role': 'banner' }, state.banner.text);
+      const node = el('div', { class: 'banner ' + state.banner.kind, 'data-role': 'banner' }, resolveBannerText(state.banner));
       if (existing) existing.replaceWith(node);
       else if (root.children.length > 1) root.insertBefore(node, root.children[1]);
       else root.appendChild(node);
@@ -960,10 +1203,10 @@ const ACCOUNT_APP_HTML = `<!doctype html>
 
     const pillClass = isPending ? 'info' : state.signedIn ? 'ok' : 'muted';
     const pillText = isPending
-      ? (state.pendingLogin.state === 'finalizing' ? 'Finishing sign-in…' : 'Signing in…')
+      ? (state.pendingLogin.state === 'finalizing' ? t('pillFinalizing') : t('pillSigningIn'))
       : state.signedIn
-        ? (state.tierLabel && state.tierLabel !== 'Unknown' ? state.tierLabel : 'Signed in')
-        : 'Not signed in';
+        ? (state.tierLabel && state.tierLabel !== 'Unknown' ? displayTierLabel() : t('pillSignedIn'))
+        : t('pillNotSignedIn');
 
     root.appendChild(
       el('div', { class: 'header' },
@@ -971,21 +1214,31 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           el('img', { class: 'logo', src: AVATAR_DATA_URI, alt: 'Gemini App' }),
           el('div', null,
             el('div', { class: 'title' }, 'Gemini App'),
-            el('div', { class: 'subtitle' }, 'OAuth HTTP/2 · Separate Gemini App quota'),
+            el('div', { class: 'subtitle' }, t('headerSubtitle')),
           ),
         ),
-        el('span', { class: 'pill ' + pillClass }, el('span', { class: 'dot' }), pillText),
+        el('div', { class: 'header-right' },
+          el('button', {
+            type: 'button',
+            class: 'lang-btn',
+            'data-role': 'lang-toggle',
+            'aria-label': t('langToggleAria'),
+            title: t('langToggleAria'),
+            onclick: onToggleLang,
+          }, t('langToggle')),
+          el('span', { class: 'pill ' + pillClass }, el('span', { class: 'dot' }), pillText),
+        ),
       ),
     );
 
     if (state.banner) {
-      root.appendChild(el('div', { class: 'banner ' + state.banner.kind, 'data-role': 'banner' }, state.banner.text));
+      root.appendChild(el('div', { class: 'banner ' + state.banner.kind, 'data-role': 'banner' }, resolveBannerText(state.banner)));
     }
 
     if (state.loading) {
       root.appendChild(
         el('div', { class: 'card' },
-          el('div', { class: 'btn-row' }, el('span', { class: 'spinner' }), el('span', null, 'Checking Gemini App account status…')),
+          el('div', { class: 'btn-row' }, el('span', { class: 'spinner' }), el('span', null, t('loadingStatus'))),
         ),
       );
       reportSize();
@@ -1002,14 +1255,14 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         onclick: async () => {
           try {
             await navigator.clipboard.writeText(safeAuthUrl);
-            state.banner = { kind: 'ok', text: 'Sign-in URL copied to clipboard.' };
+            state.banner = { kind: 'ok', key: 'copiedUrl' };
             updateBannerOnly();
           } catch {
             state.banner = { kind: 'info', text: safeAuthUrl };
             updateBannerOnly();
           }
         },
-      }, 'Copy Link');
+      }, t('copyLink'));
 
       const callbackInput = el('input', {
         type: 'text',
@@ -1028,22 +1281,23 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         el('div', { class: 'card' },
           el('div', { class: 'btn-row' },
             el('span', { class: 'spinner' }),
-            el('strong', null, isFinalizing ? 'Exchanging scoped Gemini token…' : 'Waiting for Google sign-in in your browser…'),
+            el('strong', null, isFinalizing ? t('pendingFinalizingTitle') : t('pendingWaitingTitle')),
           ),
-          el('div', { class: 'subtitle' }, isFinalizing
-            ? 'Almost done. Verifying subscription tier and saving local credentials.'
-            : 'Finish signing in on Google. This panel updates automatically once the localhost callback completes.'),
+          el('div', { class: 'subtitle' }, isFinalizing ? t('pendingFinalizingDesc') : t('pendingWaitingDesc')),
           el('div', { class: 'btn-row' },
-            el('button', { type: 'button', class: 'primary', disabled: state.busy || !safeAuthUrl || isFinalizing, onclick: () => openExternalUrl(safeAuthUrl) }, 'Open Google Sign-In'),
+            el('button', { type: 'button', class: 'primary', disabled: state.busy || !safeAuthUrl || isFinalizing, onclick: () => openExternalUrl(safeAuthUrl) }, t('openGoogleSignIn')),
             copyBtn,
-            el('button', { type: 'button', disabled: state.busy, onclick: onCancelLogin }, 'Cancel'),
+            el('button', { type: 'button', disabled: state.busy, onclick: onCancelLogin }, t('cancel')),
           ),
           !isFinalizing
-            ? el('details', null,
-                el('summary', null, 'Headless / SSH? Paste localhost redirect URL'),
+            ? el('details', {
+                open: state.sshDetailsOpen,
+                ontoggle: (e) => { state.sshDetailsOpen = Boolean(e.target.open); },
+              },
+                el('summary', null, t('sshSummary')),
                 el('div', { class: 'input-row' },
                   callbackInput,
-                  el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onSubmitCallback }, 'Submit'),
+                  el('button', { type: 'button', class: 'primary sm', disabled: state.busy, onclick: onSubmitCallback }, t('submit')),
                 ),
               )
             : null,
@@ -1052,17 +1306,17 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     } else if (!state.signedIn) {
       root.appendChild(
         el('div', { class: 'card' },
-          el('div', null, 'Sign in with your Google account to use Gemini App quota (Neon, Carbon, Hydrogen, Google Search, Nano Banana image generation, and YouTube analysis) from Antigravity.'),
+          el('div', null, t('signedOutIntro')),
           el('label', { class: 'check-row' },
             el('input', {
               type: 'checkbox',
               checked: state.acceptTerms,
               onchange: (e) => { state.acceptTerms = Boolean(e.target.checked); },
             }),
-            el('span', null, 'Accept Gemini ToS (off: sign in only; you can accept later from the Account card or the official Gemini App).'),
+            el('span', null, t('acceptTermsCheckbox')),
           ),
           el('div', { class: 'btn-row' },
-            el('button', { type: 'button', class: 'primary', disabled: state.busy, onclick: onSignIn }, state.busy ? 'Starting…' : 'Sign in with Google'),
+            el('button', { type: 'button', class: 'primary', disabled: state.busy, onclick: onSignIn }, state.busy ? t('starting') : t('signInWithGoogle')),
           ),
         ),
       );
@@ -1072,37 +1326,41 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       if (workerCard) root.appendChild(workerCard);
     } else {
       const modelsSection = state.eligibleModels.length
-        ? el('details', { class: 'models-details' },
-            el('summary', null, 'Available models (' + state.eligibleModels.length + ')'),
+        ? el('details', {
+            class: 'models-details',
+            open: state.modelsDetailsOpen,
+            ontoggle: (e) => { state.modelsDetailsOpen = Boolean(e.target.open); },
+          },
+            el('summary', null, t('availableModels', state.eligibleModels.length)),
             el('div', { class: 'chips' }, ...state.eligibleModels.map((m) => el('span', { class: 'chip' }, String(m)))),
           )
-        : el('div', { class: 'subtitle' }, 'Subscription tier not yet confirmed. Click Refresh to detect eligible models.');
+        : el('div', { class: 'subtitle' }, t('tierUnconfirmedModelsHint'));
 
       const quotaContent = state.quotaRows.length
         ? el('div', { class: 'quota-list' }, ...state.quotaRows.map(renderQuotaRow))
-        : el('div', { class: 'subtitle' }, state.quotaError || 'Click Refresh to fetch live Google Gemini rolling usage windows.');
+        : el('div', { class: 'subtitle' }, state.quotaError || t('quotaEmptyHint'));
 
       const confirmingLogout = snapshotMatchesCurrent(state.confirmLogoutSnapshot);
       const confirmingTerms = snapshotMatchesCurrent(state.confirmTermsSnapshot);
 
       const accountActions = state.readOnlyExternal
-        ? el('div', { class: 'banner info' }, 'Using a read-only external auth file (GEMINI_MCP_AUTH_PATH). Sign-in and sign-out are managed externally.')
+        ? el('div', { class: 'banner info' }, t('externalAuthBanner'))
         : el('div', { class: 'btn-row' },
-            el('button', { type: 'button', class: 'danger sm', disabled: state.busy, onclick: onLogout }, confirmingLogout ? 'Confirm Sign Out' : 'Sign Out'),
+            el('button', { type: 'button', class: 'danger sm', disabled: state.busy, onclick: onLogout }, confirmingLogout ? t('confirmSignOut') : t('signOut')),
             confirmingLogout
-              ? el('button', { type: 'button', class: 'sm', onclick: () => { state.confirmLogoutSnapshot = null; render(); } }, 'Keep Signed In')
+              ? el('button', { type: 'button', class: 'sm', onclick: () => { state.confirmLogoutSnapshot = null; render(); } }, t('keepSignedIn'))
               : null,
           );
 
       const termsRow = el('div', { class: 'terms-row', 'data-role': 'terms-status' },
         el('span', { class: 'terms-meta' },
-          el('span', null, 'Gemini terms'),
+          el('span', null, t('termsLabel')),
           el(
             'span',
             { class: 'pill ' + (state.termsAccepted ? 'ok' : 'muted') },
             state.termsAccepted
-              ? (state.termsVersion ? 'Acceptance recorded (v' + state.termsVersion + ')' : 'Acceptance recorded')
-              : 'Not confirmed',
+              ? (state.termsVersion ? t('termsRecordedVersion', state.termsVersion) : t('termsRecorded'))
+              : t('termsNotConfirmed'),
           ),
         ),
         !state.termsAccepted
@@ -1112,14 +1370,14 @@ const ACCOUNT_APP_HTML = `<!doctype html>
                 class: confirmingTerms ? 'primary sm' : 'sm',
                 disabled: state.busy,
                 onclick: onAcceptTerms,
-              }, confirmingTerms ? 'I agree · accept terms' : 'Accept terms'),
+              }, confirmingTerms ? t('confirmAcceptTerms') : t('acceptTerms')),
               confirmingTerms
                 ? el('button', {
                     type: 'button',
                     class: 'sm',
                     disabled: state.busy,
                     onclick: () => { state.confirmTermsSnapshot = null; render(); },
-                  }, 'Cancel')
+                  }, t('cancel'))
                 : null,
             )
           : null,
@@ -1133,16 +1391,16 @@ const ACCOUNT_APP_HTML = `<!doctype html>
             'data-role': 'account-email',
             title: state.accountEmail || '',
           },
-          state.accountEmail || 'Signed in (email unavailable)',
+          state.accountEmail || t('signedInEmailUnavailable'),
         ),
-        el('span', { class: 'subtitle' }, state.tierConfirmed ? state.tierLabel : 'Unconfirmed tier'),
+        el('span', { class: 'subtitle' }, state.tierConfirmed ? displayTierLabel() : t('unconfirmedTier')),
       );
 
       root.appendChild(
         el('div', { class: 'card' },
           el('div', { class: 'section-head' },
-            el('span', { class: 'section-title' }, 'Account'),
-            state.readOnlyExternal ? el('span', { class: 'subtitle' }, 'External auth') : null,
+            el('span', { class: 'section-title' }, t('sectionAccount')),
+            state.readOnlyExternal ? el('span', { class: 'subtitle' }, t('externalAuthBadge')) : null,
           ),
           identityRow,
           termsRow,
@@ -1158,13 +1416,13 @@ const ACCOUNT_APP_HTML = `<!doctype html>
       root.appendChild(
         el('div', { class: 'card' },
           el('div', { class: 'section-head' },
-            el('span', { class: 'section-title' }, 'Usage & Models'),
+            el('span', { class: 'section-title' }, t('sectionUsageModels')),
             el('button', {
               type: 'button',
               class: 'sm',
               disabled: state.busy,
               onclick: () => callTool('gemini_account_ui_action', { action: 'refresh_quota' }),
-            }, state.busy ? 'Refreshing…' : 'Refresh'),
+            }, state.busy ? t('refreshing') : t('refresh')),
           ),
           quotaContent,
           modelsSection,
@@ -1173,7 +1431,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     }
 
     root.appendChild(
-      el('div', { class: 'foot' }, 'Official Google OAuth + native HTTP/2. Zero browser cookies or Keychain scraping. Unofficial interoperability tool.'),
+      el('div', { class: 'foot' }, t('footer')),
     );
     reportSize();
   }
@@ -1222,8 +1480,8 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         applyStructured(params.structuredContent, ++snapshotSeq);
       } else if (params && params.isError) {
         state.loading = false;
-        const text = (params.content && params.content[0] && params.content[0].text) || 'Operation failed';
-        state.banner = { kind: 'err', text };
+        const rawText = params.content && params.content[0] && params.content[0].text;
+        state.banner = rawText ? { kind: 'err', text: String(rawText) } : { kind: 'err', key: 'operationFailed' };
         render();
       } else {
         state.loading = false;
@@ -1234,7 +1492,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (msg.method === 'ui/notifications/tool-cancelled') {
       state.loading = false;
       state.busy = false;
-      state.banner = { kind: 'info', text: 'Operation was cancelled.' };
+      state.banner = { kind: 'info', key: 'operationCancelled' };
       render();
     }
   });
@@ -1246,6 +1504,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     resizeObserver.observe(document.documentElement);
   }
 
+  syncDocumentLang();
   render();
 
   sendRequest('ui/initialize', {
@@ -1265,7 +1524,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
           callTool('gemini_account', { action: 'status', refresh_quota: true }, { silent: true }).catch((err) => {
             if (disposed) return;
             state.loading = false;
-            state.banner = { kind: 'err', text: (err && err.message) || 'Could not load account status.' };
+            state.banner = err && err.message
+              ? { kind: 'err', text: String(err.message) }
+              : { kind: 'err', key: 'couldNotLoadStatus' };
             render();
           });
         }
@@ -1274,7 +1535,7 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     .catch((err) => {
       if (disposed) return;
       state.loading = false;
-      state.banner = { kind: 'err', text: 'Failed to connect to host: ' + ((err && err.message) || 'unknown error') };
+      state.banner = { kind: 'err', key: 'failedConnectHost', args: [(err && err.message) || ''] };
       render();
     });
 })();
