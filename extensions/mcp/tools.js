@@ -1159,7 +1159,7 @@ export function createMcpToolHandlers({
     }
     const flow = await authManager.beginLogin({ acceptTerms: acceptTerms === true });
     const structuredContent = buildAccountStructuredState({
-      notice: 'Google OAuth sign-in started. Finish sign-in in your browser.',
+      notice: 'Google OAuth sign-in link ready. Choose "Open Google Sign-In" for your default browser or "Copy Link" for another browser profile.',
       noticeKind: 'info',
       includeLoginUrl: true,
     });

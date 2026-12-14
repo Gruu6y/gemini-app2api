@@ -709,23 +709,26 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     }
     try {
       const res = await sendRequest('ui/open-link', { url });
+      if (disposed) return;
       if (res && res.isError) {
         state.banner = { kind: 'info', text: 'Browser did not auto-open. Click "Copy Link" below and open it in your browser.' };
         render();
       }
     } catch {
+      if (disposed) return;
       state.banner = { kind: 'info', text: 'Browser did not auto-open. Click "Copy Link" below and open it in your browser.' };
       render();
     }
   }
 
   async function onSignIn() {
+    if (state.busy) return;
     const acceptTerms = state.acceptTerms === true;
     state.acceptTerms = false;
-    const res = await callTool('gemini_account_ui_action', { action: 'login', accept_terms: acceptTerms });
-    const authUrl = res && res.structuredContent && res.structuredContent.pendingLogin && res.structuredContent.pendingLogin.authorizationUrl;
-    if (authUrl) {
-      await openExternalUrl(authUrl);
+    try {
+      await callTool('gemini_account_ui_action', { action: 'login', accept_terms: acceptTerms });
+    } catch {
+      // callTool already renders the error banner.
     }
   }
 
@@ -995,7 +998,22 @@ const ACCOUNT_APP_HTML = `<!doctype html>
     if (isPending) {
       const rawUrl = state.pendingLogin.authorizationUrl || '';
       const safeAuthUrl = isTrustedGoogleAuthUrl(rawUrl) ? rawUrl : '';
+      const hasUntrustedUrl = Boolean(rawUrl && !safeAuthUrl);
       const isFinalizing = state.pendingLogin.state === 'finalizing';
+      const pendingHeading = isFinalizing
+        ? 'Exchanging scoped Gemini token…'
+        : safeAuthUrl
+          ? 'Sign-in link ready — choose how to open Google sign-in…'
+          : hasUntrustedUrl
+            ? 'Untrusted sign-in URL blocked'
+            : 'Waiting for Google sign-in link…';
+      const pendingSubtitle = isFinalizing
+        ? 'Almost done. Verifying subscription tier and saving local credentials.'
+        : safeAuthUrl
+          ? 'Click "Open Google Sign-In" to launch your default browser, or "Copy Link" to paste it into another browser profile. This panel updates automatically once sign-in completes.'
+          : hasUntrustedUrl
+            ? 'Refused an untrusted sign-in URL. Cancel and start a new sign-in.'
+            : 'Preparing your Google sign-in link. This panel updates automatically once sign-in completes.';
       const copyBtn = el('button', {
         type: 'button',
         disabled: !safeAuthUrl || isFinalizing,
@@ -1028,11 +1046,9 @@ const ACCOUNT_APP_HTML = `<!doctype html>
         el('div', { class: 'card' },
           el('div', { class: 'btn-row' },
             el('span', { class: 'spinner' }),
-            el('strong', null, isFinalizing ? 'Exchanging scoped Gemini token…' : 'Waiting for Google sign-in in your browser…'),
+            el('strong', null, pendingHeading),
           ),
-          el('div', { class: 'subtitle' }, isFinalizing
-            ? 'Almost done. Verifying subscription tier and saving local credentials.'
-            : 'Finish signing in on Google. This panel updates automatically once the localhost callback completes.'),
+          el('div', { class: 'subtitle' }, pendingSubtitle),
           el('div', { class: 'btn-row' },
             el('button', { type: 'button', class: 'primary', disabled: state.busy || !safeAuthUrl || isFinalizing, onclick: () => openExternalUrl(safeAuthUrl) }, 'Open Google Sign-In'),
             copyBtn,

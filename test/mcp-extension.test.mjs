@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { deflateSync } from 'node:zlib';
 import { startLoopbackLogin as realStartLoopbackLogin, refreshNativeCredential as realRefreshNativeCredential } from '../native-wire/oauth-loopback.mjs';
 import { lengthDelimited as m, varintField as v } from '../native-wire/protobuf.mjs';
+import { renderAccountAppHtml } from '../extensions/mcp/account-app.js';
 import { createMcpAuthManager, writeStoredCredential } from '../extensions/mcp/auth.js';
 import { createMcpFeatureSettingsStore } from '../extensions/mcp/settings.js';
 import { createMcpToolHandlers, MCP_TOOL_DEFINITIONS } from '../extensions/mcp/tools.js';
@@ -1984,4 +1986,539 @@ test('Review regressions: quota preservation, verified tier sync, logout/login C
   assert.match(html, /activePendingFlowHasUrl/);
   assert.doesNotMatch(html, /ALL_MODEL_OPTIONS/);
   assert.doesNotMatch(html, /tierAutoDefaultModel/);
+});
+
+function createAccountAppDomHarness({ onToolCall, onOpenLink, clipboardWriteText } = {}) {
+  const html = renderAccountAppHtml();
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'account-app HTML must contain an inline <script>');
+
+  class FakeTextNode {
+    constructor(text) {
+      this.nodeType = 3;
+      this.textContent = String(text);
+      this.parentNode = null;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode._nodes.indexOf(this);
+      if (idx >= 0) this.parentNode._nodes.splice(idx, 1);
+      this.parentNode = null;
+    }
+  }
+
+  class FakeElement {
+    constructor(tagName) {
+      this.nodeType = 1;
+      this.tagName = String(tagName).toUpperCase();
+      this.className = '';
+      this.disabled = false;
+      this.value = '';
+      this.checked = false;
+      this.selected = false;
+      this.title = '';
+      this.placeholder = '';
+      this.src = '';
+      this.alt = '';
+      this.scrollHeight = 320;
+      this.parentNode = null;
+      this._nodes = [];
+      this._attrs = new Map();
+      this._listeners = new Map();
+      this.style = {
+        _props: new Map(),
+        setProperty(k, v) { this._props.set(k, v); },
+      };
+    }
+    get children() {
+      return this._nodes.filter((n) => n.nodeType === 1);
+    }
+    get textContent() {
+      return this._nodes.map((n) => n.textContent).join('');
+    }
+    set textContent(val) {
+      for (const n of this._nodes) n.parentNode = null;
+      this._nodes = [];
+      const str = String(val ?? '');
+      if (str) this.appendChild(new FakeTextNode(str));
+    }
+    setAttribute(k, v) {
+      this._attrs.set(String(k), String(v));
+      if (k === 'class') this.className = String(v);
+    }
+    getAttribute(k) {
+      return this._attrs.has(String(k)) ? this._attrs.get(String(k)) : null;
+    }
+    removeAttribute(k) {
+      this._attrs.delete(String(k));
+    }
+    appendChild(child) {
+      if (child.parentNode) child.remove();
+      child.parentNode = this;
+      this._nodes.push(child);
+      return child;
+    }
+    insertBefore(node, ref) {
+      if (node.parentNode) node.remove();
+      const idx = ref ? this._nodes.indexOf(ref) : -1;
+      node.parentNode = this;
+      if (idx >= 0) this._nodes.splice(idx, 0, node);
+      else this._nodes.push(node);
+      return node;
+    }
+    replaceWith(node) {
+      if (!this.parentNode) return;
+      const parent = this.parentNode;
+      const idx = parent._nodes.indexOf(this);
+      if (idx < 0) return;
+      if (node.parentNode) node.remove();
+      node.parentNode = parent;
+      parent._nodes.splice(idx, 1, node);
+      this.parentNode = null;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode._nodes.indexOf(this);
+      if (idx >= 0) this.parentNode._nodes.splice(idx, 1);
+      this.parentNode = null;
+    }
+    addEventListener(type, fn) {
+      const key = String(type);
+      if (!this._listeners.has(key)) this._listeners.set(key, []);
+      this._listeners.get(key).push(fn);
+    }
+    click() {
+      if (this.disabled) return;
+      const listeners = this._listeners.get('click') || [];
+      for (const fn of listeners) fn({ target: this, preventDefault() {} });
+    }
+    getBoundingClientRect() {
+      return { width: 420, height: 320 };
+    }
+    _matches(selector) {
+      const attrMatch = selector.match(/^\[([^=\]]+)="([^"]*)"\]$/);
+      if (attrMatch) return this.getAttribute(attrMatch[1]) === attrMatch[2];
+      if (selector.startsWith('.')) {
+        return this.className.split(/\s+/).includes(selector.slice(1));
+      }
+      return this.tagName === selector.toUpperCase();
+    }
+    querySelectorAll(selector) {
+      const out = [];
+      const visit = (node) => {
+        for (const child of node.children) {
+          if (child._matches(selector)) out.push(child);
+          visit(child);
+        }
+      };
+      visit(this);
+      return out;
+    }
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || null;
+    }
+  }
+
+  const root = new FakeElement('div');
+  root.setAttribute('id', 'root');
+  const documentElement = new FakeElement('html');
+  const body = new FakeElement('body');
+  body.appendChild(root);
+
+  const windowListeners = new Map();
+  const sentMessages = [];
+  const activeTimers = new Set();
+
+  const dispatchFromHost = (data) => {
+    const listeners = windowListeners.get('message') || [];
+    for (const fn of listeners) {
+      fn({ source: windowObj.parent, origin: 'https://host.local', data });
+    }
+  };
+
+  const windowObj = {
+    parent: {
+      postMessage(payload, targetOrigin) {
+        sentMessages.push({ payload, targetOrigin });
+        if (!payload || typeof payload !== 'object' || !Object.prototype.hasOwnProperty.call(payload, 'id')) {
+          return;
+        }
+        queueMicrotask(async () => {
+          try {
+            if (payload.method === 'ui/initialize') {
+              dispatchFromHost({ jsonrpc: '2.0', id: payload.id, result: { hostContext: {} } });
+              return;
+            }
+            if (payload.method === 'tools/call') {
+              const result = await onToolCall?.(payload.params?.name, payload.params?.arguments || {});
+              dispatchFromHost({ jsonrpc: '2.0', id: payload.id, result: result ?? {} });
+              return;
+            }
+            if (payload.method === 'ui/open-link') {
+              const outcome = await onOpenLink?.(payload.params?.url);
+              if (outcome && outcome.rpcError) {
+                dispatchFromHost({ jsonrpc: '2.0', id: payload.id, error: outcome.rpcError });
+              } else {
+                dispatchFromHost({ jsonrpc: '2.0', id: payload.id, result: outcome ?? {} });
+              }
+              return;
+            }
+            dispatchFromHost({ jsonrpc: '2.0', id: payload.id, result: {} });
+          } catch (err) {
+            dispatchFromHost({
+              jsonrpc: '2.0',
+              id: payload.id,
+              error: { code: -32000, message: err?.message || 'Host error' },
+            });
+          }
+        });
+      },
+    },
+    addEventListener(type, fn) {
+      const key = String(type);
+      if (!windowListeners.has(key)) windowListeners.set(key, []);
+      windowListeners.get(key).push(fn);
+    },
+  };
+
+  const sandbox = {
+    window: windowObj,
+    document: {
+      documentElement,
+      body,
+      getElementById: (id) => (id === 'root' ? root : null),
+      createElement: (tag) => new FakeElement(tag),
+      createTextNode: (text) => new FakeTextNode(text),
+    },
+    navigator: {
+      clipboard: {
+        writeText: async (text) => {
+          if (clipboardWriteText) return await clipboardWriteText(text);
+        },
+      },
+    },
+    crypto: globalThis.crypto,
+    URL,
+    Uint32Array,
+    Map,
+    Promise,
+    Error,
+    Math,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    JSON,
+    setTimeout: (fn, ms) => {
+      const id = setTimeout(() => {
+        activeTimers.delete(id);
+        fn();
+      }, ms);
+      activeTimers.add(id);
+      return id;
+    },
+    clearTimeout: (id) => {
+      activeTimers.delete(id);
+      clearTimeout(id);
+    },
+  };
+
+  vm.runInContext(scriptMatch[1], vm.createContext(sandbox), { timeout: 2000 });
+
+  const findButton = (label) => root.querySelectorAll('button').find((b) => b.textContent.trim() === label) || null;
+  const waitFor = async (predicate, timeoutMs = 1000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const value = predicate();
+      if (value) return value;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error('Timed out waiting for account-app UI state');
+  };
+  const dispose = () => {
+    dispatchFromHost({ jsonrpc: '2.0', id: 'teardown-1', method: 'ui/resource-teardown', params: {} });
+    for (const id of activeTimers) clearTimeout(id);
+    activeTimers.clear();
+  };
+
+  return {
+    root,
+    sentMessages,
+    dispatchFromHost,
+    findButton,
+    waitFor,
+    dispose,
+  };
+}
+
+test('MCP App account UI lets users choose Open Google Sign-In vs Copy Link without auto-launching the browser', async (t) => {
+  const expectedAuthUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=synthetic&state=choice-test';
+  let pendingFlow = null;
+  const authManager = {
+    status: ({ includeLoginUrl = false } = {}) => ({
+      signedIn: false,
+      readOnlyExternal: false,
+      accountEpoch: 0,
+      pendingLogin: pendingFlow
+        ? {
+            flowId: pendingFlow.flowId,
+            state: pendingFlow.state,
+            acceptTerms: pendingFlow.acceptTerms,
+            ...(includeLoginUrl ? { authorizationUrl: pendingFlow.authorizationUrl } : {}),
+          }
+        : null,
+      lastLoginOutcome: null,
+    }),
+    beginLogin: async ({ acceptTerms = false } = {}) => {
+      pendingFlow = {
+        flowId: 'flow-choice-1',
+        state: 'pending',
+        acceptTerms,
+        authorizationUrl: expectedAuthUrl,
+      };
+      return pendingFlow;
+    },
+    cancelLogin: () => {
+      pendingFlow = null;
+    },
+    dispose() {},
+  };
+
+  const handlers = createMcpToolHandlers({ authManager, env: {} });
+  t.after(() => handlers.dispose());
+  const server = createMcpServer({ toolHandlers: handlers, version: '0.1.17' });
+  await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-03-26',
+      capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
+    },
+  });
+
+  const copiedUrls = [];
+  const openLinkCalls = [];
+  let rpcId = 100;
+  const ui = createAccountAppDomHarness({
+    onToolCall: async (name, args) => {
+      const resp = await server.handleMessage({
+        jsonrpc: '2.0',
+        id: ++rpcId,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      return resp.result;
+    },
+    onOpenLink: async (url) => {
+      openLinkCalls.push(url);
+      return {};
+    },
+    clipboardWriteText: async (text) => {
+      copiedUrls.push(text);
+    },
+  });
+  t.after(() => ui.dispose());
+
+  // Deliver initial signed-out snapshot as the MCP Apps host does after ui/initialize
+  const initialStatus = await handlers.callTool('gemini_account', { action: 'status' });
+  ui.dispatchFromHost({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: initialStatus,
+  });
+
+  const signInBtn = await ui.waitFor(() => ui.findButton('Sign in with Google'));
+  signInBtn.click();
+
+  // Wait for pending sign-in card with explicit choice buttons (after callTool clears busy)
+  const openBtn = await ui.waitFor(() => {
+    const btn = ui.findButton('Open Google Sign-In');
+    return btn && !btn.disabled ? btn : null;
+  });
+  const copyBtn = ui.findButton('Copy Link');
+  const cancelBtn = ui.findButton('Cancel');
+  assert.ok(copyBtn, 'Copy Link button must be rendered on pending sign-in card');
+  assert.ok(cancelBtn, 'Cancel button must be rendered on pending sign-in card');
+  assert.equal(openBtn.disabled, false);
+  assert.equal(copyBtn.disabled, false);
+
+  // Clicking "Sign in with Google" must NOT automatically emit ui/open-link
+  assert.equal(openLinkCalls.length, 0, 'onSignIn must not auto-launch default browser via ui/open-link');
+  assert.equal(
+    ui.sentMessages.filter((m) => m.payload?.method === 'ui/open-link').length,
+    0,
+  );
+
+  // Pending card clearly explains Open Google Sign-In vs Copy Link choice
+  const heading = ui.root.querySelector('strong');
+  assert.equal(heading?.textContent, 'Sign-in link ready — choose how to open Google sign-in…');
+  assert.match(ui.root.textContent, /Click "Open Google Sign-In" to launch your default browser, or "Copy Link" to paste it into another browser profile\./);
+  const banner = ui.root.querySelector('[data-role="banner"]');
+  assert.match(banner?.textContent || '', /Google OAuth sign-in link ready/);
+
+  // Clicking Copy Link copies the trusted URL without emitting ui/open-link
+  copyBtn.click();
+  await ui.waitFor(() =>
+    ui.root.querySelector('[data-role="banner"]')?.textContent === 'Sign-in URL copied to clipboard.',
+  );
+  assert.deepEqual(copiedUrls, [expectedAuthUrl]);
+  assert.equal(openLinkCalls.length, 0);
+
+  // Explicitly clicking Open Google Sign-In emits ui/open-link with the trusted Google OAuth URL
+  openBtn.click();
+  await ui.waitFor(() => openLinkCalls.length === 1);
+  assert.deepEqual(openLinkCalls, [expectedAuthUrl]);
+});
+
+test('MCP App Open Google Sign-In handles ui/open-link failure states and blocks untrusted URLs', async (t) => {
+  const trustedUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=synthetic&state=fail-test';
+  const signedOutSnapshot = {
+    stateSeq: 1,
+    serverInstanceId: 'srv-fail-test',
+    signedIn: false,
+    readOnlyExternal: false,
+    accountEpoch: 0,
+    pendingLogin: null,
+  };
+
+  // 1. Explicit Open Google Sign-In when host returns isError: true or rejects shows fallback copy guidance banner
+  let openLinkMode = 'isError';
+  let openLinkCount = 0;
+  let seq = 1;
+  const ui = createAccountAppDomHarness({
+    onToolCall: async (_name, args) => {
+      if (args.action === 'login') {
+        return {
+          structuredContent: {
+            ...signedOutSnapshot,
+            stateSeq: ++seq,
+            notice: 'Google OAuth sign-in link ready.',
+            noticeKind: 'info',
+            pendingLogin: { flowId: 'flow-fail-1', state: 'pending', authorizationUrl: trustedUrl },
+          },
+        };
+      }
+      return {
+        structuredContent: {
+          ...signedOutSnapshot,
+          stateSeq: ++seq,
+          pendingLogin: { flowId: 'flow-fail-1', state: 'pending', authorizationUrl: trustedUrl },
+        },
+      };
+    },
+    onOpenLink: async () => {
+      openLinkCount += 1;
+      if (openLinkMode === 'isError') return { isError: true };
+      return { rpcError: { code: -32000, message: 'Browser launch denied by host' } };
+    },
+    clipboardWriteText: async () => {},
+  });
+  t.after(() => ui.dispose());
+
+  ui.dispatchFromHost({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: signedOutSnapshot },
+  });
+
+  const signInBtn = await ui.waitFor(() => ui.findButton('Sign in with Google'));
+  signInBtn.click();
+  const openBtn = await ui.waitFor(() => {
+    const btn = ui.findButton('Open Google Sign-In');
+    return btn && !btn.disabled ? btn : null;
+  });
+  assert.equal(openLinkCount, 0);
+
+  // Case A: ui/open-link resolves with { isError: true }
+  openBtn.click();
+  await ui.waitFor(() =>
+    ui.root.querySelector('[data-role="banner"]')?.textContent ===
+    'Browser did not auto-open. Click "Copy Link" below and open it in your browser.',
+  );
+  assert.equal(openLinkCount, 1);
+  assert.match(ui.root.querySelector('[data-role="banner"]').className, /\binfo\b/);
+
+  // Reset banner via Copy Link so Case B proves the reject path sets the fallback banner independently
+  ui.findButton('Copy Link').click();
+  await ui.waitFor(() =>
+    ui.root.querySelector('[data-role="banner"]')?.textContent === 'Sign-in URL copied to clipboard.',
+  );
+
+  // Case B: ui/open-link rejects with JSON-RPC error
+  openLinkMode = 'reject';
+  ui.findButton('Open Google Sign-In').click();
+  await ui.waitFor(() =>
+    ui.root.querySelector('[data-role="banner"]')?.textContent ===
+    'Browser did not auto-open. Click "Copy Link" below and open it in your browser.',
+  );
+  assert.equal(openLinkCount, 2);
+
+  // 2. Untrusted authorizationUrl keeps Open Google Sign-In and Copy Link disabled without emitting ui/open-link
+  let untrustedOpenCalls = 0;
+  const uiUntrusted = createAccountAppDomHarness({
+    onToolCall: async (_name, args) => {
+      if (args.action === 'login') {
+        return {
+          structuredContent: {
+            ...signedOutSnapshot,
+            stateSeq: 2,
+            pendingLogin: {
+              flowId: 'flow-evil-1',
+              state: 'pending',
+              authorizationUrl: 'https://evil.example/o/oauth2/v2/auth?state=bad',
+            },
+          },
+        };
+      }
+      return { structuredContent: { ...signedOutSnapshot, stateSeq: 3 } };
+    },
+    onOpenLink: async () => {
+      untrustedOpenCalls += 1;
+      return {};
+    },
+  });
+  t.after(() => uiUntrusted.dispose());
+
+  uiUntrusted.dispatchFromHost({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: signedOutSnapshot },
+  });
+  (await uiUntrusted.waitFor(() => uiUntrusted.findButton('Sign in with Google'))).click();
+  const blockedOpenBtn = await uiUntrusted.waitFor(() => uiUntrusted.findButton('Open Google Sign-In'));
+  const blockedCopyBtn = uiUntrusted.findButton('Copy Link');
+  assert.equal(blockedOpenBtn.disabled, true);
+  assert.equal(blockedCopyBtn.disabled, true);
+  assert.equal(uiUntrusted.root.querySelector('strong')?.textContent, 'Untrusted sign-in URL blocked');
+  assert.equal(untrustedOpenCalls, 0);
+
+  // 3. Login tool error stays on signed-out card, renders error banner, and never emits ui/open-link
+  let errOpenCalls = 0;
+  const uiLoginErr = createAccountAppDomHarness({
+    onToolCall: async () => ({
+      isError: true,
+      content: [{ type: 'text', text: 'Loopback callback listener failed' }],
+    }),
+    onOpenLink: async () => {
+      errOpenCalls += 1;
+      return {};
+    },
+  });
+  t.after(() => uiLoginErr.dispose());
+
+  uiLoginErr.dispatchFromHost({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: signedOutSnapshot },
+  });
+  (await uiLoginErr.waitFor(() => uiLoginErr.findButton('Sign in with Google'))).click();
+  await uiLoginErr.waitFor(() =>
+    uiLoginErr.root.querySelector('[data-role="banner"]')?.textContent === 'Loopback callback listener failed',
+  );
+  assert.match(uiLoginErr.root.querySelector('[data-role="banner"]').className, /\berr\b/);
+  assert.ok(uiLoginErr.findButton('Sign in with Google'), 'signed-out card remains visible after login error');
+  assert.equal(uiLoginErr.findButton('Open Google Sign-In'), null);
+  assert.equal(errOpenCalls, 0);
 });
